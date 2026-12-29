@@ -166,7 +166,7 @@ The input and the output depend on the type. They are the objects of the run and
 | --- | --- | --- |
 | `:graph` | The state it got. | The final state. |
 | `:node` | The state. | What it returned, `{}` for `nil`. |
-| `:model` | A hash with `messages`, `tools` and `system`, and `schema` when the agent has one. | The `Reply`. |
+| `:model` | A hash with `messages`, `tools` and `system`, and `schema` when the agent has one. | The `Reply`, with its `usage` and `model`. |
 | `:tool` | The arguments from the model. | What the block returned. |
 
 - A graph that is a node gives events of both types, with the node as the parent of the graph.
@@ -206,6 +206,9 @@ The state of the graph has these keys:
 The tools of a reply run one after another. A result that is a string is sent to the model as it is, and any other is
 turned into JSON. An unknown tool, or a `StandardError` in a tool, does not stop the agent: the model gets the class and
 the message of the error, or the name of the unknown tool, as a result marked as an error.
+
+The state does not have the tokens that the agent used. They are in the `usage` of each reply, which
+[`SmartGraph.trace`](#smartgraphtrace) gives, as [usage](USAGE.md#counting-tokens) shows.
 
 ## SmartGraph::Tool
 
@@ -288,7 +291,7 @@ Like any error of a model, it is the `cause` of a [`NodeError`](#nodeerror).
 
 [Usage](USAGE.md#your-own-model) has a complete example.
 
-### `SmartGraph::Reply.new(message:, text:, tool_calls: [], data: nil)`
+### `SmartGraph::Reply.new(message:, text:, tool_calls: [], data: nil, usage: nil, model: nil)`
 
 | Attribute | Type | Description |
 | --- | --- | --- |
@@ -296,6 +299,19 @@ Like any error of a model, it is the `cause` of a [`NodeError`](#nodeerror).
 | `text` | `String` | The text of the reply, which becomes the `answer` of the agent. |
 | `tool_calls` | `Array<ToolCall>` | The tools to run. Without any, the agent is done. |
 | `data` | | The parsed value of a call with a `schema`. `nil` without one, or when the reply asks for tools. |
+| `usage` | [`Usage`](#smartgraphusagenewinput_tokens-output_tokens), `nil` | The tokens of the call. `nil` when the server does not tell both counts. |
+| `model` | `String`, `nil` | The model that the response names, which can differ from the one asked for. `nil` when it names none. |
+
+A model of your own can leave out `usage` and `model`.
+
+### `SmartGraph::Usage.new(input_tokens:, output_tokens:)`
+
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `input_tokens` | `Integer` | All the tokens that were sent, also those written to a cache or read from it. |
+| `output_tokens` | `Integer` | The tokens that the model wrote. |
+
+Providers have other prices for cached tokens, which this does not tell apart.
 
 ### `SmartGraph::ToolCall.new(id:, name:, input:)`
 
@@ -337,6 +353,9 @@ such as an array with images.
 A [`schema`](#schemas) is sent as the `format` of `output_config`, in place of one in the options. The rest of that
 option, such as `effort`, is kept. The parsed value is the `data` of the reply.
 
+The `input_tokens` of the `usage` are the sum of `input_tokens`, `cache_creation_input_tokens` and
+`cache_read_input_tokens` of the API, which counts them apart.
+
 Raises `ArgumentError` for a schema that is not supported, and `InvalidReplyError` when the reply does not match it.
 Raises `IncompleteReplyError` when Claude stops for any reason other than `end_turn`, `stop_sequence` or `tool_use`. The
 errors of the `anthropic` gem pass through.
@@ -372,6 +391,8 @@ text.
 
 A [`schema`](#schemas) is sent as `response_format`, in place of one in the options. The parsed value is the `data` of
 the reply.
+
+The `usage` has the `prompt_tokens` and the `completion_tokens` of the API.
 
 Raises `ArgumentError` for a schema that is not supported, and `InvalidReplyError` when the reply does not match it.
 Raises `IncompleteReplyError` when the model refuses, or stops for any reason other than `stop` or `tool_calls`. The
