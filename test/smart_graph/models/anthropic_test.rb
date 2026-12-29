@@ -3,17 +3,17 @@
 require "test_helper"
 require "anthropic"
 
-class ClaudeTest < Test::Unit::TestCase
+class AnthropicTest < Test::Unit::TestCase
   include WithoutGems
 
   URL = "https://api.anthropic.com/v1/messages"
 
-  def claude(**)
-    SmartGraph::Models::Claude.new(client: Anthropic::Client.new(api_key: "test", max_retries: 0), **)
+  def anthropic(**)
+    SmartGraph::Models::Anthropic.new(client: Anthropic::Client.new(api_key: "test", max_retries: 0), **)
   end
 
   # Answers every request with the next of the replies, and keeps the bodies that were sent.
-  def stub_claude(*replies)
+  def stub_anthropic(*replies)
     bodies = []
     stub_request(:post, URL).to_return do |request|
       bodies << JSON.parse(request.body)
@@ -30,9 +30,9 @@ class ClaudeTest < Test::Unit::TestCase
   def hello = [{ role: "user", content: "Hello" }]
 
   def test_sends_the_conversation_with_the_defaults_and_returns_a_reply
-    bodies = stub_claude([[text("Hi "), text("there")], "end_turn"])
+    bodies = stub_anthropic([[text("Hi "), text("there")], "end_turn"])
 
-    reply = claude.call(messages: hello)
+    reply = anthropic.call(messages: hello)
 
     assert_equal([{ "model" => "claude-opus-5-6", "max_tokens" => 16_000,
                     "messages" => [{ "role" => "user", "content" => "Hello" }] }], bodies)
@@ -44,9 +44,9 @@ class ClaudeTest < Test::Unit::TestCase
   end
 
   def test_sends_the_system_prompt_the_tools_and_other_options
-    bodies = stub_claude([[text("Hi")], "end_turn"])
+    bodies = stub_anthropic([[text("Hi")], "end_turn"])
     tool = SmartGraph::Tool.new("w", description: "Weather", parameters: { city: { type: "string" } }) { nil }
-    model = claude(model: "claude-test", max_tokens: 10, output_config: { effort: "high" })
+    model = anthropic(model: "claude-test", max_tokens: 10, output_config: { effort: "high" })
 
     model.call(messages: hello, tools: [tool], system: "Be brief.")
 
@@ -59,17 +59,17 @@ class ClaudeTest < Test::Unit::TestCase
   end
 
   def test_sends_no_tools_when_there_are_none
-    bodies = stub_claude([[text("Hi")], "end_turn"])
+    bodies = stub_anthropic([[text("Hi")], "end_turn"])
 
-    claude.call(messages: hello, tools: [], system: nil)
+    anthropic.call(messages: hello, tools: [], system: nil)
 
     assert_equal(%w[max_tokens messages model], bodies.first.keys.sort)
   end
 
   def test_returns_the_tool_calls_of_the_reply
-    stub_claude([[{ type: "tool_use", id: "toolu_1", name: "w", input: { city: "Tokyo" } }], "tool_use"])
+    stub_anthropic([[{ type: "tool_use", id: "toolu_1", name: "w", input: { city: "Tokyo" } }], "tool_use"])
 
-    reply = claude.call(messages: hello)
+    reply = anthropic.call(messages: hello)
 
     assert_equal([SmartGraph::ToolCall.new(id: "toolu_1", name: "w", input: { city: "Tokyo" })], reply.tool_calls)
     assert_equal("", reply.text)
@@ -79,9 +79,9 @@ class ClaudeTest < Test::Unit::TestCase
     first = [{ type: "thinking", thinking: "Look it up.", signature: "sig==" }, text("Let me see."),
              { type: "tool_use", id: "toolu_1", name: "w", input: { city: "Tokyo" }, caller: { type: "direct" } },
              { type: "tool_use", id: "toolu_2", name: "nope", input: {} }]
-    bodies = stub_claude([first, "tool_use"], [[text("Sunny.")], "end_turn"])
+    bodies = stub_anthropic([first, "tool_use"], [[text("Sunny.")], "end_turn"])
     tool = SmartGraph::Tool.new("w", description: "Weather", parameters: { city: {} }) { |city:| "Sunny in #{city}" }
-    agent = SmartGraph.agent(model: claude, tools: [tool])
+    agent = SmartGraph.agent(model: anthropic, tools: [tool])
 
     result = agent.call(messages: hello)
 
@@ -96,16 +96,16 @@ class ClaudeTest < Test::Unit::TestCase
   end
 
   def test_a_reply_that_is_not_complete_raises
-    stub_claude([[text("I ca")], "max_tokens"], [[], "refusal"])
+    stub_anthropic([[text("I ca")], "max_tokens"], [[], "refusal"])
 
-    assert_equal(:max_tokens, assert_raise(SmartGraph::IncompleteReplyError) { claude.call(messages: hello) }.reason)
-    assert_equal(:refusal, assert_raise(SmartGraph::IncompleteReplyError) { claude.call(messages: hello) }.reason)
+    assert_equal(:max_tokens, assert_raise(SmartGraph::IncompleteReplyError) { anthropic.call(messages: hello) }.reason)
+    assert_equal(:refusal, assert_raise(SmartGraph::IncompleteReplyError) { anthropic.call(messages: hello) }.reason)
   end
 
   def test_a_reply_that_ends_at_a_stop_sequence_is_complete
-    stub_claude([[text("Hi")], "stop_sequence"])
+    stub_anthropic([[text("Hi")], "stop_sequence"])
 
-    assert_equal("Hi", claude(stop_sequences: ["."]).call(messages: hello).text)
+    assert_equal("Hi", anthropic(stop_sequences: ["."]).call(messages: hello).text)
   end
 
   class City < Anthropic::BaseModel
@@ -113,9 +113,9 @@ class ClaudeTest < Test::Unit::TestCase
   end
 
   def test_leaves_out_what_the_gem_adds_to_a_reply
-    stub_claude([[text('{"name":"Tokyo"}')], "end_turn"])
+    stub_anthropic([[text('{"name":"Tokyo"}')], "end_turn"])
 
-    reply = claude(output_config: { format: City }).call(messages: hello)
+    reply = anthropic(output_config: { format: City }).call(messages: hello)
 
     assert_equal([%i[text type]], reply.message[:content].map { |block| block.keys.sort })
   end
@@ -123,9 +123,9 @@ class ClaudeTest < Test::Unit::TestCase
   def test_makes_a_client_from_the_environment
     key = ENV.fetch("ANTHROPIC_API_KEY", nil)
     ENV["ANTHROPIC_API_KEY"] = "from-env"
-    stub_claude([[text("Hi")], "end_turn"])
+    stub_anthropic([[text("Hi")], "end_turn"])
 
-    SmartGraph::Models::Claude.new.call(messages: hello)
+    SmartGraph::Models::Anthropic.new.call(messages: hello)
 
     # The gem picks the header for the key.
     assert_requested(:post, URL) { |request| request.headers.values.any? { |value| value.include?("from-env") } }
@@ -137,16 +137,16 @@ class ClaudeTest < Test::Unit::TestCase
     output = without_gems(<<~RUBY)
       require "smart_graph"
       begin
-        SmartGraph::Models::Claude.new
+        SmartGraph::Models::Anthropic.new
       rescue LoadError => error
         print error.message
       end
     RUBY
 
-    assert_match("SmartGraph::Models::Claude needs the anthropic gem: bundle add anthropic", output)
+    assert_match("SmartGraph::Models::Anthropic needs the anthropic gem: bundle add anthropic", output)
   end
 
   def test_requiring_the_library_does_not_load_the_anthropic_gem
-    assert_equal("nil", without_gems('require "smart_graph"; print defined?(Anthropic).inspect'))
+    assert_equal("nil", without_gems('require "smart_graph"; print defined?(::Anthropic).inspect'))
   end
 end

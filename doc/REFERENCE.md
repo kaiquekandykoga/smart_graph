@@ -10,7 +10,7 @@ see [usage](USAGE.md).
 - [SmartGraph.agent](#smartgraphagent)
 - [SmartGraph::Tool](#smartgraphtool)
 - [Models](#models)
-- [SmartGraph::Models::Claude](#smartgraphmodelsclaude)
+- [SmartGraph::Models::Anthropic](#smartgraphmodelsanthropic)
 - [SmartGraph::Models::OpenAI](#smartgraphmodelsopenai)
 - [Errors](#errors)
 - [Constants](#constants)
@@ -120,12 +120,12 @@ tool.
 
 | Argument | Type | Description |
 | --- | --- | --- |
-| `model:` | `#call` | A [model](#models), such as `SmartGraph::Models::Claude.new`. |
+| `model:` | `#call` | A [model](#models), such as `SmartGraph::Models::Anthropic.new`. |
 | `tools:` | `Array<Tool>` | The tools the model may ask for. |
 | `system:` | `String`, `nil` | The system prompt. |
 | `max_steps:` | `Integer` | How many steps a run may take. A turn that uses tools takes two. |
 
-Raises `ArgumentError` when two tools have the same name.
+Raises `ArgumentError` when the model does not respond to `call`, or when two tools have the same name.
 
 The state of the graph has these keys:
 
@@ -188,6 +188,12 @@ results of the tools, in one message for each reply that asked for them:
 `id` is the one of the `ToolCall`, `content` is a string, and `error` tells if the tool failed. The model has to turn
 this message into what its provider takes.
 
+When a reply is cut off or refused, raise [`IncompleteReplyError`](#incompletereplyerror) with the reason, rather than
+return a part of it as the answer. An agent raises `TypeError` when the model returns something that is not a `Reply`.
+Like any error of a model, it is the `cause` of a [`NodeError`](#nodeerror).
+
+[Usage](USAGE.md#your-own-model) has a complete example.
+
 ### `SmartGraph::Reply.new(message:, text:, tool_calls: [])`
 
 | Attribute | Type | Description |
@@ -204,12 +210,12 @@ this message into what its provider takes.
 | `name` | `String` | The name of the tool. |
 | `input` | `Hash` | The arguments, with string or symbol keys. When the model wrote something that is not a JSON object, a model can give that text, and the agent tells the model about it. |
 
-## SmartGraph::Models::Claude
+## SmartGraph::Models::Anthropic
 
 Claude as a [model](#models), through the official `anthropic` gem. The gem is loaded when it is first needed, so apps
 that do not use Claude do not have to install it.
 
-### `Claude.new(model: "claude-opus-5-6", max_tokens: 16_000, client: nil, **options)`
+### `Anthropic.new(model: "claude-opus-5-6", max_tokens: 16_000, client: nil, **options)`
 
 | Argument | Type | Description |
 | --- | --- | --- |
@@ -222,12 +228,12 @@ An option replaces what `call` would send under the same name, as `tools`, which
 
 Raises `LoadError` when there is no `client` and the `anthropic` gem is not installed.
 
-### `claude.call(messages:, tools: [], system: nil)`
+### `anthropic.call(messages:, tools: [], system: nil)`
 
 Sends the conversation and returns a `Reply`. An agent does this for you, but it also works alone:
 
 ```ruby
-SmartGraph::Models::Claude.new.call(messages: [{ role: "user", content: "Hello" }]).text
+SmartGraph::Models::Anthropic.new.call(messages: [{ role: "user", content: "Hello" }]).text
 ```
 
 Messages go to the API as they are, except for the results of tools, so `content` can be anything that the API takes,
