@@ -199,6 +199,25 @@ class UsageTest < Test::Unit::TestCase
     assert_equal([as_json({ messages: [{ role: "user", content: "Hello" }] })], bodies)
   end
 
+  def test_an_agent_with_a_schema_returns_data
+    person = {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        role: { type: "string", enum: %w[admin member] },
+        email: { type: %w[string null], pattern: "^[^@ ]+@[^@ ]+$" }
+      },
+      required: %w[name role email],
+      additionalProperties: false
+    }
+    model = ->(**) { reply('{"name":"Ana","role":"admin","email":"ana@example.com"}') }
+    extract = SmartGraph.agent(model:, schema: person)
+
+    result = extract.call(messages: [{ role: "user", content: "Ana (ana@example.com) runs the place." }])
+
+    assert_equal({ name: "Ana", role: "admin", email: "ana@example.com" }, result[:data])
+  end
+
   private
 
   def llama_cpp = LlamaCpp.new(base_url: "http://localhost:8080")

@@ -149,4 +149,52 @@ class AnthropicTest < Test::Unit::TestCase
   def test_requiring_the_library_does_not_load_the_anthropic_gem
     assert_equal("nil", without_gems('require "smart_graph"; print defined?(::Anthropic).inspect'))
   end
+
+  PERSON = { type: "object", properties: { name: { type: "string" } }, required: ["name"],
+             additionalProperties: false, description: "Who" }.freeze
+
+  def test_sends_the_schema_as_the_output_format
+    bodies = stub_anthropic([[text('{"name":"Ana"}')], "end_turn"])
+
+    anthropic.call(messages: hello, schema: PERSON)
+
+    format = { "type" => "json_schema", "schema" => JSON.parse(JSON.generate(PERSON)) }
+    assert_equal({ "format" => format }, bodies.first["output_config"])
+  end
+
+  def test_the_schema_keeps_the_effort_and_wins_over_a_format_of_the_options
+    bodies = stub_anthropic([[text('{"name":"Ana"}')], "end_turn"], [[text('{"name":"Ana"}')], "end_turn"],
+                            [[text('{"name":"Ana"}')], "end_turn"])
+    other = { type: "json_schema", schema: { type: "object" } }
+    configs = [{ effort: "high", format_: other }, { "effort" => "high", "format" => other },
+               Anthropic::OutputConfig.new(effort: :high, format_: other)]
+
+    configs.each { |output_config| anthropic(output_config:).call(messages: hello, schema: PERSON) }
+
+    format = { "type" => "json_schema", "schema" => JSON.parse(JSON.generate(PERSON)) }
+    assert_equal([{ "effort" => "high", "format" => format }] * 3, bodies.map { |body| body["output_config"] })
+  end
+
+  def test_returns_the_parsed_value_of_the_reply_as_its_data
+    stub_anthropic([[text('{"name":'), text('"Ana"}')], "end_turn"], [[text("Hi")], "end_turn"])
+
+    assert_equal({ name: "Ana" }, anthropic.call(messages: hello, schema: PERSON).data)
+    assert_nil(anthropic.call(messages: hello).data)
+  end
+
+  def test_checks_the_final_reply_only
+    asking = [text("Let me see."), { type: "tool_use", id: "toolu_1", name: "w", input: {} }]
+    stub_anthropic([asking, "tool_use"], [[text("I ca")], "max_tokens"], [[text("Sure!")], "end_turn"])
+    call = -> { anthropic.call(messages: hello, schema: PERSON) }
+
+    assert_nil(call.call.data)
+    assert_raise(SmartGraph::IncompleteReplyError) { call.call }
+    assert_equal("Sure!", assert_raise(SmartGraph::InvalidReplyError) { call.call }.text)
+  end
+
+  def test_a_schema_that_is_not_supported_sends_nothing
+    assert_raise(ArgumentError) { anthropic.call(messages: hello, schema: { minimum: 1 }) }
+
+    assert_not_requested(:post, URL)
+  end
 end

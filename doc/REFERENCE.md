@@ -11,6 +11,7 @@ see [usage](USAGE.md).
 - [SmartGraph::Event](#smartgraphevent)
 - [SmartGraph.agent](#smartgraphagent)
 - [SmartGraph::Tool](#smartgraphtool)
+- [Schemas](#schemas)
 - [Models](#models)
 - [SmartGraph::Models::Anthropic](#smartgraphmodelsanthropic)
 - [SmartGraph::Models::OpenAI](#smartgraphmodelsopenai)
@@ -165,7 +166,7 @@ The input and the output depend on the type. They are the objects of the run and
 | --- | --- | --- |
 | `:graph` | The state it got. | The final state. |
 | `:node` | The state. | What it returned, `{}` for `nil`. |
-| `:model` | A hash with `messages`, `tools` and `system`. | The `Reply`. |
+| `:model` | A hash with `messages`, `tools` and `system`, and `schema` when the agent has one. | The `Reply`. |
 | `:tool` | The arguments from the model. | What the block returned. |
 
 - A graph that is a node gives events of both types, with the node as the parent of the graph.
@@ -177,7 +178,7 @@ The input and the output depend on the type. They are the objects of the run and
 
 ## SmartGraph.agent
 
-### `SmartGraph.agent(model:, tools: [], system: nil, max_steps: 100)`
+### `SmartGraph.agent(model:, tools: [], system: nil, schema: nil, max_steps: 100)`
 
 Returns a [`Graph`](#smartgraphgraph) with two nodes, `:model` and `:tools`, that take turns until the model asks for no
 tool.
@@ -187,9 +188,11 @@ tool.
 | `model:` | `#call` | A [model](#models), such as `SmartGraph::Models::Anthropic.new`. |
 | `tools:` | `Array<Tool>` | The tools the model may ask for. |
 | `system:` | `String`, `nil` | The system prompt. |
+| `schema:` | `Hash`, `nil` | A [JSON schema](#schemas) that the last reply has to match. |
 | `max_steps:` | `Integer` | How many steps a run may take. A turn that uses tools takes two. |
 
-Raises `ArgumentError` when the model does not respond to `call`, or when two tools have the same name.
+Raises `ArgumentError` when the model does not respond to `call`, when two tools have the same name, or when the schema
+is not a supported one.
 
 The state of the graph has these keys:
 
@@ -197,6 +200,7 @@ The state of the graph has these keys:
 | --- | --- |
 | `messages` | The conversation. Give it to `call`, and the result has the new messages added to it. |
 | `answer` | The text of the last reply of the model. |
+| `data` | Only with a `schema`: the value of the last reply, parsed and checked. `nil` while tools are asked for. |
 | `tool_calls` | The tools that the model asked for and did not run yet. Empty at the end. |
 
 The tools of a reply run one after another. A result that is a string is sent to the model as it is, and any other is
@@ -232,6 +236,29 @@ Runs the block with `input`, a hash with string or symbol keys, and returns its 
 The name as a string, the description, and the whole JSON schema as a hash. A model needs them to describe the tool to
 its provider.
 
+## Schemas
+
+A JSON schema, as a hash with symbol or string keys, for `SmartGraph.agent` and for the `call` of a model. It is sent to
+the provider as it is, and the gem checks the reply against it. Hashes in the parsed value have symbol keys.
+
+| Keyword | Checked |
+| --- | --- |
+| `type` | One of `object`, `array`, `string`, `number`, `integer`, `boolean` and `null`, or an array of them. |
+| `enum`, `const` | The value is one of these, or this one. |
+| `pattern` | A string matches the regular expression, anywhere in the text. |
+| `properties`, `required` | Of an object. |
+| `additionalProperties` | Of an object: `true`, `false` or a schema. |
+| `items` | Of an array: a schema for each item. |
+| `anyOf` | The value matches at least one of the schemas. |
+| `title`, `description`, `default`, `examples`, `format`, `$schema`, `$comment` | Accepted, but not checked. |
+
+Any other keyword, such as `minimum` or `$ref`, raises `ArgumentError` before anything is sent, rather than being
+ignored.
+
+In a `pattern`, `^` and `$` match only at the ends of the text, as in JSON schema, and not at every line, as in Ruby.
+
+A provider can support less than this, and answer with an error of its own. OpenAI gets the schema with `strict: true`.
+
 ## Models
 
 A model is any object that responds to `call(messages:, tools:, system:)` and returns a `SmartGraph::Reply`.
@@ -241,6 +268,9 @@ A model is any object that responds to `call(messages:, tools:, system:)` and re
 | `messages:` | `Array<Hash>` | The conversation so far. |
 | `tools:` | `Array<Tool>` | The tools of the agent. Empty when it has none. |
 | `system:` | `String`, `nil` | The system prompt. |
+| `schema:` | `Hash` | The [JSON schema](#schemas) for the reply. Only given when the agent has one, so a model that does not support it can leave it out. |
+
+The agent parses and checks the `text` of the reply itself, so a model only has to ask its provider for JSON.
 
 The conversation has the messages given to the agent, the `message` of each reply as the model returned it, and the
 results of the tools, in one message for each reply that asked for them:
@@ -258,13 +288,14 @@ Like any error of a model, it is the `cause` of a [`NodeError`](#nodeerror).
 
 [Usage](USAGE.md#your-own-model) has a complete example.
 
-### `SmartGraph::Reply.new(message:, text:, tool_calls: [])`
+### `SmartGraph::Reply.new(message:, text:, tool_calls: [], data: nil)`
 
 | Attribute | Type | Description |
 | --- | --- | --- |
 | `message` | `Hash` | Added to the conversation as it is, and sent back to the model in the next call. |
 | `text` | `String` | The text of the reply, which becomes the `answer` of the agent. |
 | `tool_calls` | `Array<ToolCall>` | The tools to run. Without any, the agent is done. |
+| `data` | | The parsed value of a call with a `schema`. `nil` without one, or when the reply asks for tools. |
 
 ### `SmartGraph::ToolCall.new(id:, name:, input:)`
 
@@ -292,7 +323,7 @@ An option replaces what `call` would send under the same name, as `tools`, which
 
 Raises `LoadError` when there is no `client` and the `anthropic` gem is not installed.
 
-### `anthropic.call(messages:, tools: [], system: nil)`
+### `anthropic.call(messages:, tools: [], system: nil, schema: nil)`
 
 Sends the conversation and returns a `Reply`. An agent does this for you, but it also works alone:
 
@@ -303,6 +334,10 @@ SmartGraph::Models::Anthropic.new.call(messages: [{ role: "user", content: "Hell
 Messages go to the API as they are, except for the results of tools, so `content` can be anything that the API takes,
 such as an array with images.
 
+A [`schema`](#schemas) is sent as the `format` of `output_config`, in place of one in the options. The rest of that
+option, such as `effort`, is kept. The parsed value is the `data` of the reply.
+
+Raises `ArgumentError` for a schema that is not supported, and `InvalidReplyError` when the reply does not match it.
 Raises `IncompleteReplyError` when Claude stops for any reason other than `end_turn`, `stop_sequence` or `tool_use`. The
 errors of the `anthropic` gem pass through.
 
@@ -329,12 +364,16 @@ An option replaces what `call` would send under the same name, as `tools`, which
 Raises `ArgumentError` with both `base_url` and `client`, and `LoadError` when there is no `client` and the `openai` gem
 is not installed.
 
-### `openai.call(messages:, tools: [], system: nil)`
+### `openai.call(messages:, tools: [], system: nil, schema: nil)`
 
 Sends the conversation and returns a `Reply`. The system prompt goes as the first message, and other messages as they
 are, except for the results of tools. The API has no mark for a result that is an error, so the model only sees its
 text.
 
+A [`schema`](#schemas) is sent as `response_format`, in place of one in the options. The parsed value is the `data` of
+the reply.
+
+Raises `ArgumentError` for a schema that is not supported, and `InvalidReplyError` when the reply does not match it.
 Raises `IncompleteReplyError` when the model refuses, or stops for any reason other than `stop` or `tool_calls`. The
 errors of the `openai` gem pass through.
 
@@ -350,6 +389,7 @@ All are a `SmartGraph::Error`, which is a `StandardError`.
 | `NodeError` | A node, or its router, raised an error. |
 | `StepLimitError` | The graph is still running after `max_steps` steps. |
 | `IncompleteReplyError` | The reply of the model is not complete, as when it refused or reached the limit of tokens. |
+| `InvalidReplyError` | The reply of the model is not JSON, or does not match the schema. |
 
 Wrong arguments to `Graph.new`, `Tool.new`, `Models::OpenAI.new` and `SmartGraph.agent` raise Ruby's
 `ArgumentError`, as told above.
@@ -387,6 +427,14 @@ Errors that are not a `StandardError`, such as `Interrupt`, are not wrapped.
 ### `IncompleteReplyError`
 
 - `reason`: why the model stopped, as a symbol, such as `:refusal`, `:max_tokens` in Claude, or `:length` in OpenAI.
+
+### `InvalidReplyError`
+
+- `text`: the text of the reply.
+- `cause`: the `JSON::ParserError`, when the text is not JSON.
+
+The message tells where the first problem is, such as
+`the reply does not match the schema: $.items[0].name has to be a string`.
 
 ## Constants
 
