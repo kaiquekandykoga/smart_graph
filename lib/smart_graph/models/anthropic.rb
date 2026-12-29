@@ -40,7 +40,19 @@ module SmartGraph
         blocks = response.content.map { |block| block.deep_to_h.except(:parsed) }
         text = of_type(blocks, "text").map { |block| block[:text] }.join
         tool_calls = of_type(blocks, "tool_use").map { |block| ToolCall.new(**block.slice(:id, :name, :input)) }
-        Reply.new(message: { role: "assistant", content: blocks }, text:, tool_calls:)
+        # The accessors of the gem raise for a null in a required field, so usage and model are read raw.
+        raw = response.deep_to_h
+        Reply.new(message: { role: "assistant", content: blocks }, text:, tool_calls:, usage: usage_of(raw[:usage]),
+                  model: raw[:model]&.to_s)
+      end
+
+      # The API leaves the cached tokens out of input_tokens.
+      def usage_of(usage)
+        input, output = usage&.values_at(:input_tokens, :output_tokens)
+        return unless input && output
+
+        cached = usage.values_at(:cache_creation_input_tokens, :cache_read_input_tokens).sum(&:to_i)
+        Usage.new(input_tokens: input + cached, output_tokens: output)
       end
 
       def default_client

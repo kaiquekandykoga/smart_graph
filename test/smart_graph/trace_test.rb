@@ -120,6 +120,18 @@ class TraceTest < Test::Unit::TestCase
     assert_equal([:end, first.id, replies.first], [last.phase, last.id, last.output])
   end
 
+  def test_the_usage_of_the_calls_of_an_agent_can_be_summed
+    scripted = model_that_calls("greet")
+    usage = SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4)
+    model = ->(**request) { scripted.call(**request).with(usage:) }
+    agent = SmartGraph.agent(model:, tools: [tool("greet") { "Hello" }])
+
+    _, events = traced { agent.call(messages: question) }
+    ends = events.select { |event| event.type == :model && event.phase == :end }
+
+    assert_equal([2, 6], [ends.size, ends.sum { |event| event.output.usage.input_tokens }])
+  end
+
   def test_the_tools_of_an_agent_are_inside_its_tools_node_and_what_they_run_is_inside_them
     child = SmartGraph::Graph.new { |g| g.node(:find) { nil } }
     greet = tool("greet") { |name:| child.call && { hello: name } }

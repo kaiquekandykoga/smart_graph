@@ -119,6 +119,16 @@ class AgentTest < Test::Unit::TestCase
     assert_equal({ a: 1 }, SmartGraph::Reply.new(message:, text: "Hi", data: { a: 1 }).data)
   end
 
+  def test_a_reply_has_no_usage_and_no_model_unless_told
+    message = { role: "assistant", content: "Hi" }
+    plain = SmartGraph::Reply.new(message:, text: "Hi")
+    usage = SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4)
+    told = SmartGraph::Reply.new(message:, text: "Hi", usage:, model: "m")
+
+    assert_equal([nil, nil], [plain.usage, plain.model])
+    assert_equal([usage, "m"], [told.usage, told.model])
+  end
+
   CITY = { type: "object", properties: { city: { type: "string" } }, required: ["city"] }.freeze
 
   def test_a_schema_that_is_not_supported_is_refused_at_once

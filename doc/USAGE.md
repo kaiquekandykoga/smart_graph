@@ -181,6 +181,41 @@ the event happened in, which is what tools such as Langfuse and OpenTelemetry ne
 
 The reference has [all that an event tells](REFERENCE.md#smartgraphevent).
 
+### Counting tokens
+
+When a model ends, its event has the reply, which tells the tokens that it used and the model that answered. This adds
+them up for every [agent](#agents) that runs in the block:
+
+```ruby
+class TokenCounter
+  attr_reader :totals
+
+  def initialize
+    @totals = Hash.new(0)
+    @mutex = Mutex.new
+  end
+
+  def call(event)
+    return unless event.type == :model && event.phase == :end
+
+    reply = event.output
+    return unless reply.usage
+
+    @mutex.synchronize do
+      @totals[[reply.model, :input]] += reply.usage.input_tokens
+      @totals[[reply.model, :output]] += reply.usage.output_tokens
+    end
+  end
+end
+
+counter = TokenCounter.new
+SmartGraph.trace(counter) { agent.call(messages: [{ role: "user", content: "How is the weather in Tokyo?" }]) }
+counter.totals # => { ["claude-opus-5-6", :input] => 1240, ["claude-opus-5-6", :output] => 85 }
+```
+
+`usage` is `nil` when the server does not tell it. A call that fails has no reply, so its tokens are not counted, even
+when the provider charges for them, as for a reply that was cut off.
+
 ## Handling errors
 
 An error in a node raises `SmartGraph::NodeError`, which tells the node and keeps the original error as its cause:

@@ -12,15 +12,17 @@ class OpenAITest < Test::Unit::TestCase
     SmartGraph::Models::OpenAI.new(model:, client: OpenAI::Client.new(api_key: "test", max_retries: 0), **)
   end
 
-  # Answers every request with the next of the replies, and keeps the bodies that were sent.
+  # Answers every request with the next of the replies, and keeps the bodies that were sent. A reply may end with
+  # fields that change those of the response, or leave them out with :absent.
   def stub_openai(*replies, url: URL)
     bodies = []
     stub_request(:post, url).to_return do |request|
       bodies << JSON.parse(request.body)
-      message, finish_reason = replies.shift
+      message, finish_reason, fields = replies.shift
       completion = { id: "chatcmpl_1", object: "chat.completion", created: 0, model: "gpt-test",
-                     choices: [{ index: 0, message:, finish_reason: }] }
-      { status: 200, headers: { "content-type" => "application/json" }, body: JSON.generate(completion) }
+                     choices: [{ index: 0, message:, finish_reason: }], **fields }
+      body = JSON.generate(completion.reject { |_, value| value == :absent })
+      { status: 200, headers: { "content-type" => "application/json" }, body: }
     end
     bodies
   end
@@ -101,6 +103,34 @@ class OpenAITest < Test::Unit::TestCase
                   { "role" => "tool", "tool_call_id" => "call_2", "content" => "Unknown tool: nope" }],
                  bodies.last["messages"])
     assert_equal("Sunny.", result[:answer])
+  end
+
+  def test_returns_the_usage_of_the_reply
+    usage = { prompt_tokens: 125, completion_tokens: 7, total_tokens: 132,
+              prompt_tokens_details: { cached_tokens: 100 } }
+    stub_openai([assistant("Hi"), "stop", { usage: }])
+
+    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7), openai.call(messages: hello).usage)
+  end
+
+  def test_returns_the_model_that_the_response_names
+    stub_openai([assistant("Hi"), "stop", { model: "gpt-test-2026-01-01" }])
+
+    assert_equal("gpt-test-2026-01-01", openai.call(messages: hello).model)
+  end
+
+  def test_a_reply_has_no_usage_when_the_response_does_not_tell_both_counts
+    usages = [:absent, nil, {}, { prompt_tokens: 1 }, { completion_tokens: 1 },
+              { prompt_tokens: nil, completion_tokens: 1 }, { prompt_tokens: 1, completion_tokens: nil }]
+    stub_openai(*usages.map { |usage| [assistant("Hi"), "stop", { usage: }] })
+
+    usages.size.times { assert_nil(openai.call(messages: hello).usage) }
+  end
+
+  def test_a_reply_has_no_model_when_the_response_does_not_name_one
+    stub_openai([assistant("Hi"), "stop", { model: nil }], [assistant("Hi"), "stop", { model: :absent }])
+
+    2.times { assert_nil(openai.call(messages: hello).model) }
   end
 
   class City < OpenAI::BaseModel
@@ -241,7 +271,10 @@ class OpenAITest < Test::Unit::TestCase
   def test_returns_the_parsed_value_of_the_reply_as_its_data
     stub_openai([assistant('{"name":"Ana"}'), "stop"], [assistant("Hi"), "stop"])
 
-    assert_equal({ name: "Ana" }, openai.call(messages: hello, schema: PERSON).data)
+    reply = openai.call(messages: hello, schema: PERSON)
+
+    assert_equal({ name: "Ana" }, reply.data)
+    assert_equal("gpt-test", reply.model)
     assert_nil(openai.call(messages: hello).data)
   end
 

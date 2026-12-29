@@ -31,20 +31,29 @@ module SmartGraph
         # Made first, so that a schema that is not supported sends nothing.
         wanted = Schema.new(schema) unless schema.nil?
         response = @client.chat.completions.create(**request(messages, tools, system, schema))
-        reply = reply_of(response.choices.first)
+        reply = reply_of(response)
         wanted ? wanted.check(reply) : reply
       end
 
       private
 
-      def reply_of(choice)
+      def reply_of(response)
+        choice = response.choices.first
         message = choice.message
         raise IncompleteReplyError, choice.finish_reason unless COMPLETE.include?(choice.finish_reason)
         # A refusal comes with the finish reason "stop".
         raise IncompleteReplyError, :refusal unless message.refusal.to_s.empty?
 
         tool_calls = message.tool_calls.to_a.map { |call| tool_call(call) }
-        Reply.new(message: assistant(message), text: message.content.to_s, tool_calls:)
+        # The accessors of the gem raise for a null in a required field, so usage and model are read raw.
+        raw = response.deep_to_h
+        Reply.new(message: assistant(message), text: message.content.to_s, tool_calls:, usage: usage_of(raw[:usage]),
+                  model: raw[:model]&.to_s)
+      end
+
+      def usage_of(usage)
+        input, output = usage&.values_at(:prompt_tokens, :completion_tokens)
+        Usage.new(input_tokens: input, output_tokens: output) if input && output
       end
 
       def default_client(base_url)

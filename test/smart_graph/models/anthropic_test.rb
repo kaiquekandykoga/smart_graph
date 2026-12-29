@@ -12,15 +12,17 @@ class AnthropicTest < Test::Unit::TestCase
     SmartGraph::Models::Anthropic.new(client: Anthropic::Client.new(api_key: "test", max_retries: 0), **)
   end
 
-  # Answers every request with the next of the replies, and keeps the bodies that were sent.
+  # Answers every request with the next of the replies, and keeps the bodies that were sent. A reply may end with
+  # fields that change those of the response, or leave them out with :absent.
   def stub_anthropic(*replies)
     bodies = []
     stub_request(:post, URL).to_return do |request|
       bodies << JSON.parse(request.body)
-      content, stop_reason = replies.shift
+      content, stop_reason, fields = replies.shift
       message = { id: "msg_1", type: "message", role: "assistant", model: "claude-opus-5-6", content:, stop_reason:,
-                  stop_sequence: nil, usage: { input_tokens: 1, output_tokens: 1 } }
-      { status: 200, headers: { "content-type" => "application/json" }, body: JSON.generate(message) }
+                  stop_sequence: nil, usage: { input_tokens: 1, output_tokens: 1 }, **fields }
+      body = JSON.generate(message.reject { |_, value| value == :absent })
+      { status: 200, headers: { "content-type" => "application/json" }, body: }
     end
     bodies
   end
@@ -106,6 +108,37 @@ class AnthropicTest < Test::Unit::TestCase
     stub_anthropic([[text("Hi")], "stop_sequence"])
 
     assert_equal("Hi", anthropic(stop_sequences: ["."]).call(messages: hello).text)
+  end
+
+  def test_counts_the_cached_tokens_as_input
+    cached = { input_tokens: 5, cache_creation_input_tokens: 20, cache_read_input_tokens: 100, output_tokens: 7 }
+    none = { input_tokens: 5, cache_creation_input_tokens: nil, output_tokens: 7 }
+    stub_anthropic([[text("Hi")], "end_turn", { usage: cached }], [[text("Hi")], "end_turn", { usage: none }])
+
+    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7), anthropic.call(messages: hello).usage)
+    assert_equal(SmartGraph::Usage.new(input_tokens: 5, output_tokens: 7), anthropic.call(messages: hello).usage)
+  end
+
+  def test_returns_the_model_that_the_response_names
+    stub_anthropic([[text("Hi")], "end_turn", { model: "claude-other-1" }], [[text("Hi")], "end_turn"])
+
+    assert_equal("claude-other-1", anthropic.call(messages: hello).model)
+    # An id that the gem knows, which it gives as a Symbol.
+    assert_equal("claude-opus-5-6", anthropic(model: "claude-test").call(messages: hello).model)
+  end
+
+  def test_a_reply_has_no_usage_when_the_response_does_not_tell_both_counts
+    usages = [:absent, nil, {}, { input_tokens: 1 }, { output_tokens: 1 },
+              { input_tokens: nil, output_tokens: 1 }, { input_tokens: 1, output_tokens: nil }]
+    stub_anthropic(*usages.map { |usage| [[text("Hi")], "end_turn", { usage: }] })
+
+    usages.size.times { assert_nil(anthropic.call(messages: hello).usage) }
+  end
+
+  def test_a_reply_has_no_model_when_the_response_does_not_name_one
+    stub_anthropic([[text("Hi")], "end_turn", { model: nil }], [[text("Hi")], "end_turn", { model: :absent }])
+
+    2.times { assert_nil(anthropic.call(messages: hello).model) }
   end
 
   class City < Anthropic::BaseModel
