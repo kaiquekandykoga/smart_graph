@@ -62,6 +62,23 @@ class LlamaCpp
   end
 end
 
+# The hook of the tracing example, which collects the lines in place of printing them.
+class Timer
+  attr_reader :lines
+
+  def initialize
+    @starts = {}
+    @lines = []
+  end
+
+  def call(event)
+    return @starts[event.id] = event.time if event.phase == :start
+
+    seconds = event.time - @starts.delete(event.id)
+    lines << "#{event.type} #{event.name}: #{event.phase} after #{seconds.round(3)}s"
+  end
+end
+
 # The main examples of doc/USAGE.md, with no model over the network.
 class UsageTest < Test::Unit::TestCase
   LLAMA_CPP_URL = "http://localhost:8080/v1/chat/completions"
@@ -99,6 +116,16 @@ class UsageTest < Test::Unit::TestCase
     research_graph.call(topic: "Ruby") { |step| lines << "#{step.number}: #{step.updates.keys.join(", ")}" }
 
     assert_equal(["1: plan", "2: web, docs", "3: write"], lines)
+  end
+
+  def test_tracing_a_run
+    timer = Timer.new
+
+    SmartGraph.trace(timer) { research_graph.call(topic: "Ruby") }
+
+    ended = timer.lines.map { |line| line[/\A(.*) after [\d.e-]+s\z/, 1] }
+    assert_equal(["graph SmartGraph::Graph: end", "node docs: end", "node plan: end", "node web: end",
+                  "node write: end"], ended.sort)
   end
 
   def test_agent_with_a_tool_and_a_model_that_is_a_lambda

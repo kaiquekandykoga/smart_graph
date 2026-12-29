@@ -67,9 +67,11 @@ module SmartGraph
       end
 
       def run_node(name, state)
-        update = guard(name) { invoke(@nodes[name], state) } || {}
-        check_state(update, "the update of node #{name.inspect}")
-        update
+        Tracer.span(:node, name, state) do
+          update = guard(name) { invoke(@nodes[name], state) } || {}
+          check_state(update, "the update of node #{name.inspect}")
+          update
+        end
       end
 
       def invoke(node, state)

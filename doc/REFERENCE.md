@@ -7,6 +7,8 @@ see [usage](USAGE.md).
 - [The builder](#the-builder)
 - [How a graph runs](#how-a-graph-runs)
 - [SmartGraph::Step](#smartgraphstep)
+- [SmartGraph.trace](#smartgraphtrace)
+- [SmartGraph::Event](#smartgraphevent)
 - [SmartGraph.agent](#smartgraphagent)
 - [SmartGraph::Tool](#smartgraphtool)
 - [Models](#models)
@@ -98,7 +100,8 @@ branches of different lengths, runs in each of them.
 
 - For a key with a `merge` in both, only what the inner graph added goes back, so nothing is merged twice.
 - For a key with a `merge` only in the inner graph, its final value goes back.
-- The block of `call` gets the steps of the outer graph only.
+- The block of `call` gets the steps of the outer graph only. [`SmartGraph.trace`](#smartgraphtrace) reaches the inner
+  one too.
 - Each graph counts its own steps for `max_steps`.
 
 ## SmartGraph::Step
@@ -110,6 +113,67 @@ What the block of `graph.call` gets after every step.
 | `number` | `Integer` | The number of the step, from 1. |
 | `updates` | `Hash` | What each node returned, by the name of the node. `{}` for a node that returned `nil`. |
 | `state` | `Hash` | The whole state after the step, frozen. |
+
+## SmartGraph.trace
+
+### `SmartGraph.trace(hook) { ... }`
+
+Runs the block, and returns its value. Each graph, node, model and tool that runs inside it gives the hook an
+[`Event`](#smartgraphevent) when it starts, and another when it ends or fails.
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `hook` | `#call` | Gets each event, before the run goes on. |
+| block | required | What to trace. |
+
+Raises `ArgumentError` when the hook does not respond to `call`, or without a block.
+
+**Reach.** The hook and the current parent are kept in fiber storage, which new threads and fibers inherit. Work that a
+node gives to a thread that was already running, as in a thread pool, is not traced. Other threads of the app are not
+affected.
+
+**Models and tools.** Those that an agent calls are reported, and not the ones that your own code calls. A tool that the
+model asked for and does not exist gives no event.
+
+**Threads.** Parallel nodes call the hook from their own threads, possibly at the same time.
+
+**Errors of the hook.** A `StandardError` that the hook raises is printed with `warn`, and the run goes on as if it had
+not happened. The next events are still sent. Other errors, such as `Interrupt`, pass through.
+
+**Traces inside traces.** The inner hook replaces the outer one until its block is done, and its first events have no
+parent.
+
+## SmartGraph::Event
+
+What the hook of [`SmartGraph.trace`](#smartgraphtrace) gets.
+
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | The same in the events of one run of a graph, node, model or tool. 16 hexadecimal digits, as the id of a span in OpenTelemetry. |
+| `parent_id` | `String`, `nil` | The `id` of what it runs in. `nil` for the outermost. |
+| `type` | `Symbol` | `:graph`, `:node`, `:model` or `:tool`. |
+| `name` | `Symbol`, `String` | The name of the node or of the tool. For a graph or a model, the name of its class. |
+| `phase` | `Symbol` | `:start`, `:end` or `:error`. |
+| `time` | `Time` | When it happened. |
+| `input` | | Only in `:start`. |
+| `output` | | Only in `:end`. |
+| `error` | `Exception` | Only in `:error`. |
+
+The input and the output depend on the type. They are the objects of the run and not copies, so do not change them.
+
+| Type | Input | Output |
+| --- | --- | --- |
+| `:graph` | The state it got. | The final state. |
+| `:node` | The state. | What it returned, `{}` for `nil`. |
+| `:model` | A hash with `messages`, `tools` and `system`. | The `Reply`. |
+| `:tool` | The arguments from the model. | What the block returned. |
+
+- A graph that is a node gives events of both types, with the node as the parent of the graph.
+- The error of a node is a [`NodeError`](#nodeerror), with the original as its `cause`. An error of a router comes after
+  its node ended, so only the graph has it.
+- An agent goes on after an error of a tool, so only the tool has it.
+- Nothing is sent for the end of what is killed, as parallel nodes are when the calling thread is interrupted, or left
+  with `throw`, or with `break` or `return` in the block of `graph.call`.
 
 ## SmartGraph.agent
 
