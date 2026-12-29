@@ -1,0 +1,269 @@
+# Reference
+
+The classes and methods that an app can use. What is not here is internal, and may change. For a guide with examples,
+see [usage](USAGE.md).
+
+- [SmartGraph::Graph](#smartgraphgraph)
+- [The builder](#the-builder)
+- [How a graph runs](#how-a-graph-runs)
+- [SmartGraph::Step](#smartgraphstep)
+- [SmartGraph.agent](#smartgraphagent)
+- [SmartGraph::Tool](#smartgraphtool)
+- [Models](#models)
+- [SmartGraph::Claude](#smartgraphclaude)
+- [Errors](#errors)
+- [Constants](#constants)
+
+## SmartGraph::Graph
+
+Nodes and the edges between them, over a shared state.
+
+### `Graph.new(max_steps: 100) { |g| ... }`
+
+Builds a graph. The block gets [the builder](#the-builder).
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `max_steps:` | `Integer` | How many steps a run may take. |
+
+Raises `InvalidGraph` when the graph is not well made, and `ArgumentError` when `max_steps` is not a positive integer.
+
+The graph is frozen once it is built, so one can be shared between threads, as long as its nodes can.
+
+### `graph.call(state = {}) { |step| ... }`
+
+Runs the graph until no node is left to run, and returns the final state: a frozen hash with the input and all that the
+nodes wrote.
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `state` | `Hash` with symbol keys | The input. It is not changed. |
+| block | optional | Gets a [`Step`](#smartgraphstep) after every step. |
+
+Raises the [errors](#errors) of a run. An error raised by the block itself, or by the
+block of a `merge`, passes through as it is.
+
+## The builder
+
+What the block of `Graph.new` gets. A mistake raises `InvalidGraph`, always before the graph runs.
+
+### `g.node(name, callable = nil) { |state| ... }`
+
+Adds a node, which is either a block or an object that responds to `call(state)`. Another graph is one of those.
+
+- `name` is a symbol, used once in the graph, and not `:finish`.
+- It returns a hash with symbol keys that has what changes, or `nil`.
+
+### `g.edge(from, *to)` and `g.edge(from) { |state| ... }`
+
+Tells what runs after the node `from`: either the nodes in `to`, or those that the block, the router, picks.
+
+- A router returns the name of a node, `SmartGraph::FINISH`, or an array of them. An empty array ends the path.
+- A router gets the state after the whole step, with the updates of the nodes that ran in parallel.
+- Several edges from one node add up: all their targets run.
+- An edge can name nodes that are added later in the block.
+
+### `g.start(name)`
+
+Starts at this node, rather than at the first one that was added. Can be given once.
+
+### `g.merge(key) { |old, new| ... }`
+
+Tells how to combine a new value of `key` with the one in the state. Can be given once for each key.
+
+The block is only called when the state already has the key. The first value is written as it is.
+
+## How a graph runs
+
+A graph runs in steps. A step runs one or more nodes, applies their updates, and then follows their edges to find the
+nodes of the next one.
+
+**State.** Nodes get the state frozen, but not the values in it, so do not change those in place. Nodes of the same step
+get the same state, and do not see the updates of each other.
+
+**Parallel nodes.** A node that is alone in its step runs in the calling thread. Otherwise each node has its own thread,
+so what they share has to be safe to use from several.
+
+- Their updates are applied in the order in which the nodes were reached, not in the one they finished in.
+- Two of them can only write the same key if it has a `merge`. Otherwise the run raises `ConflictError`.
+- When one fails, the others still finish, and then its error is raised. When several fail, it is the error of the first
+  one in order.
+- When the calling thread is interrupted, as by `Timeout`, the threads are killed.
+
+**Reaching a node.** A node that several nodes of a step lead to runs once. One that is reached in different steps, by
+branches of different lengths, runs in each of them.
+
+**Graphs as nodes.** The inner graph gets the whole state of the outer one, and only the keys that it wrote go back.
+
+- For a key with a `merge` in both, only what the inner graph added goes back, so nothing is merged twice.
+- For a key with a `merge` only in the inner graph, its final value goes back.
+- The block of `call` gets the steps of the outer graph only.
+- Each graph counts its own steps for `max_steps`.
+
+## SmartGraph::Step
+
+What the block of `graph.call` gets after every step.
+
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `number` | `Integer` | The number of the step, from 1. |
+| `updates` | `Hash` | What each node returned, by the name of the node. `{}` for a node that returned `nil`. |
+| `state` | `Hash` | The whole state after the step, frozen. |
+
+## SmartGraph.agent
+
+### `SmartGraph.agent(model:, tools: [], system: nil, max_steps: 100)`
+
+Returns a [`Graph`](#smartgraphgraph) with two nodes, `:model` and `:tools`, that take turns until the model asks for no
+tool.
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `model:` | `#call` | A [model](#models), such as `SmartGraph::Claude.new`. |
+| `tools:` | `Array<Tool>` | The tools the model may ask for. |
+| `system:` | `String`, `nil` | The system prompt. |
+| `max_steps:` | `Integer` | How many steps a run may take. A turn that uses tools takes two. |
+
+Raises `ArgumentError` when two tools have the same name.
+
+The state of the graph has these keys:
+
+| Key | Description |
+| --- | --- |
+| `messages` | The conversation. Give it to `call`, and the result has the new messages added to it. |
+| `answer` | The text of the last reply of the model. |
+| `tool_calls` | The tools that the model asked for and did not run yet. Empty at the end. |
+
+The tools of a reply run one after another. A result that is a string is sent to the model as it is, and any other is
+turned into JSON. An unknown tool, or a `StandardError` in a tool, does not stop the agent: the model gets the class and
+the message of the error, or the name of the unknown tool, as a result marked as an error.
+
+## SmartGraph::Tool
+
+A function that a model may ask to run.
+
+### `Tool.new(name, description:, parameters: {}, required: parameters.keys) { |**arguments| ... }`
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `name` | `String`, `Symbol` | The name that the model uses. |
+| `description:` | `String` | Tells the model what the tool does, and when to use it. |
+| `parameters:` | `Hash` | The properties of a JSON schema, by name. |
+| `required:` | `Array<Symbol, String>` | The parameters that have to be given. By default, all. |
+| block | required | Gets the parameters as keyword arguments, and returns the result. |
+
+Raises `ArgumentError` without a block.
+
+The schema is for the model, and is not checked when the tool runs. Ruby itself raises `ArgumentError` for a keyword
+that is missing or unknown, but types and values are up to the block.
+
+### `tool.call(input = {})`
+
+Runs the block with `input`, a hash with string or symbol keys, and returns its result.
+
+### `tool.name`, `tool.description`, `tool.input_schema`
+
+The name as a string, the description, and the whole JSON schema as a hash. A model needs them to describe the tool to
+its provider.
+
+## Models
+
+A model is any object that responds to `call(messages:, tools:, system:)` and returns a `SmartGraph::Reply`.
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `messages:` | `Array<Hash>` | The conversation so far. |
+| `tools:` | `Array<Tool>` | The tools of the agent. Empty when it has none. |
+| `system:` | `String`, `nil` | The system prompt. |
+
+The conversation has the messages given to the agent, the `message` of each reply as the model returned it, and the
+results of the tools, in one message for each reply that asked for them:
+
+```ruby
+{ role: "tool", results: [{ id: "1", content: "Sunny in Tokyo", error: false }] }
+```
+
+`id` is the one of the `ToolCall`, `content` is a string, and `error` tells if the tool failed. The model has to turn
+this message into what its provider takes.
+
+### `SmartGraph::Reply.new(message:, text:, tool_calls: [])`
+
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `message` | `Hash` | Added to the conversation as it is, and sent back to the model in the next call. |
+| `text` | `String` | The text of the reply, which becomes the `answer` of the agent. |
+| `tool_calls` | `Array<ToolCall>` | The tools to run. Without any, the agent is done. |
+
+### `SmartGraph::ToolCall.new(id:, name:, input:)`
+
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `id` | `String` | Links the call to its result. |
+| `name` | `String` | The name of the tool. |
+| `input` | `Hash` | The arguments, with string or symbol keys. |
+
+## SmartGraph::Claude
+
+Claude as a [model](#models), through the official `anthropic` gem. The gem is loaded when it is first needed, so apps
+that do not use Claude do not have to install it.
+
+### `Claude.new(model: "claude-opus-5-6", max_tokens: 16_000, client: nil, **options)`
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `model:` | `String` | The id of the Claude model. |
+| `max_tokens:` | `Integer` | The most tokens a reply can have. |
+| `client:` | `Anthropic::Client`, `nil` | Your own client. By default, one that reads `ANTHROPIC_API_KEY`. |
+| `**options` | | Sent to the Messages API as they are, in every call. |
+
+An option replaces what `call` would send under the same name, as `tools`, which would hide the tools of the agent.
+
+Raises `LoadError` when there is no `client` and the `anthropic` gem is not installed.
+
+### `claude.call(messages:, tools: [], system: nil)`
+
+Sends the conversation and returns a `Reply`. An agent does this for you, but it also works alone:
+
+```ruby
+SmartGraph::Claude.new.call(messages: [{ role: "user", content: "Hello" }]).text
+```
+
+Messages go to the API as they are, except for the results of tools, so `content` can be anything that the API takes,
+such as an array with images.
+
+Raises `IncompleteReplyError` when Claude stops for any reason other than `end_turn`, `stop_sequence` or `tool_use`. The
+errors of the `anthropic` gem pass through.
+
+## Errors
+
+All are a `SmartGraph::Error`, which is a `StandardError`.
+
+| Error | Raised when |
+| --- | --- |
+| `InvalidGraph` | The graph is not well made, or a router returned something that is not a node. |
+| `InvalidStateError` | The input, or what a node returned, is not a hash with symbol keys. |
+| `ConflictError` | Two nodes of one step wrote a key that has no `merge`. |
+| `NodeError` | A node, or its router, raised an error. |
+| `StepLimitError` | The graph is still running after `max_steps` steps. |
+| `IncompleteReplyError` | The reply of Claude is not complete, as when it refused or reached `max_tokens`. |
+
+Wrong arguments to `Graph.new`, `Tool.new` and `SmartGraph.agent` raise Ruby's `ArgumentError`, as told above.
+
+### `NodeError`
+
+- `node`: the name of the node, as a symbol.
+- `cause`: the original error.
+
+Any error of a graph that is a node is wrapped too, so its `cause` can be another `NodeError`. The same goes for the
+errors of a model in an agent: they are the `cause` of the `NodeError` of the node `:model`.
+
+Errors that are not a `StandardError`, such as `Interrupt`, are not wrapped.
+
+### `IncompleteReplyError`
+
+- `reason`: why the model stopped, as a symbol, such as `:max_tokens` or `:refusal`.
+
+## Constants
+
+- `SmartGraph::FINISH`: where a path ends, for routers and edges.
+- `SmartGraph::VERSION`: the version of the gem.

@@ -1,7 +1,8 @@
 /.bundle/
 /.yardoc/
 /coverage/
-/doc/
+/doc/*
+!/doc/*.md
 /pkg/
 /tmp/
 /vendor/bundle/

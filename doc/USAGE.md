@@ -1,0 +1,301 @@
+# Usage
+
+A practical guide to `smart_graph`, from a first graph to an agent inside a larger flow. For every class, method and
+error, see the [reference](REFERENCE.md).
+
+- [A first graph](#a-first-graph)
+- [Choosing the next node](#choosing-the-next-node)
+- [Running nodes in parallel](#running-nodes-in-parallel)
+- [Graphs inside graphs](#graphs-inside-graphs)
+- [Following a run](#following-a-run)
+- [Handling errors](#handling-errors)
+- [Agents](#agents)
+- [Agents inside graphs](#agents-inside-graphs)
+- [Other models](#other-models)
+- [Testing](#testing)
+
+## A first graph
+
+A graph has nodes, which do the work, and edges, which tell what runs next. All nodes share a state, which is a hash
+with symbol keys.
+
+```ruby
+require "smart_graph"
+
+graph = SmartGraph::Graph.new do |g|
+  g.node(:clean) { |state| { text: state[:text].strip } }
+  g.node(:count) { |state| { words: state[:text].split.size } }
+
+  g.edge :clean, :count
+end
+
+graph.call(text: "  Hello from Ruby ")
+# => { text: "Hello from Ruby", words: 3 }
+```
+
+A node gets the state and returns only what changes, or `nil` when nothing does. The state is frozen, so return new
+values rather than changing the ones in it.
+
+The graph starts at its first node, and ends when no node is left to run.
+
+A node can also be any object with a `call` method, which is handy when it grows or needs its own settings:
+
+```ruby
+class Truncate
+  def initialize(size) = @size = size
+
+  def call(state) = { text: state[:text][0, @size] }
+end
+
+graph = SmartGraph::Graph.new { |g| g.node :truncate, Truncate.new(5) }
+
+graph.call(text: "Hello from Ruby")
+# => { text: "Hello" }
+```
+
+## Choosing the next node
+
+Give `edge` a block to pick the next node from the state. Going back to an earlier node makes a loop, and
+`SmartGraph::FINISH` ends the path:
+
+```ruby
+graph = SmartGraph::Graph.new do |g|
+  g.node(:draft) { |state| { text: "About #{state[:topic]}", drafts: state.fetch(:drafts, 0) + 1 } }
+  g.node(:review) { |state| { approved: state[:drafts] >= 2 } }
+
+  g.edge :draft, :review
+  g.edge(:review) { |state| state[:approved] ? SmartGraph::FINISH : :draft }
+end
+
+graph.call(topic: "Ruby")
+# => { topic: "Ruby", text: "About Ruby", drafts: 2, approved: true }
+```
+
+A loop that never ends is stopped after 100 steps. Change the limit with `SmartGraph::Graph.new(max_steps: 20)`.
+
+## Running nodes in parallel
+
+Nodes that are reached together run in parallel, in threads. The next step starts when all of them are done:
+
+```ruby
+research_graph = SmartGraph::Graph.new do |g|
+  g.merge(:notes) { |old, new| old + new }
+
+  g.node(:plan) { { notes: [] } }
+  g.node(:web) { { notes: ["from the web"] } }
+  g.node(:docs) { { notes: ["from the docs"] } }
+  g.node(:write) { |state| { text: state[:notes].join(", ") } }
+
+  g.edge :plan, :web, :docs
+  g.edge :web, :write
+  g.edge :docs, :write
+end
+
+research_graph.call(topic: "Ruby")[:text]
+# => "from the web, from the docs"
+```
+
+A new value replaces the old one, unless `merge` tells how to combine them. Two parallel nodes that write the same key
+need a `merge` for it. Otherwise, let each write a key of its own.
+
+A node that is reached by branches of different lengths runs once for each step that reaches it. To wait for a longer
+branch, make that branch a graph of its own.
+
+## Graphs inside graphs
+
+A graph has a `call` method too, so it can be a node. It gets the whole state, and what it wrote goes back:
+
+```ruby
+article_graph = SmartGraph::Graph.new do |g|
+  g.node :research, research_graph
+  g.node(:publish) { |state| { article: "#{state[:topic]}: #{state[:text]}" } }
+
+  g.edge :research, :publish
+end
+
+article_graph.call(topic: "Ruby")[:article]
+# => "Ruby: from the web, from the docs"
+```
+
+Use a block to choose what goes in and out:
+
+```ruby
+graph = SmartGraph::Graph.new do |g|
+  g.node(:research) { |state| { notes: research_graph.call(topic: state[:topic])[:notes] } }
+end
+
+graph.call(topic: "Ruby")
+# => { topic: "Ruby", notes: ["from the web", "from the docs"] }
+```
+
+When graphs add to the same key, as to a list, give its `merge` in each of them, the ones in between included.
+
+## Following a run
+
+Give `call` a block to run something after every step, such as a log, a progress bar or saving the state:
+
+```ruby
+research_graph.call(topic: "Ruby") do |step|
+  puts "#{step.number}: #{step.updates.keys.join(", ")}" # step.state has the whole state
+end
+# 1: plan
+# 2: web, docs
+# 3: write
+```
+
+## Handling errors
+
+An error in a node raises `SmartGraph::NodeError`, which tells the node and keeps the original error as its cause:
+
+```ruby
+graph = SmartGraph::Graph.new do |g|
+  g.node(:parse) { |state| { number: Integer(state[:text]) } }
+end
+
+begin
+  graph.call(text: "ten")
+rescue SmartGraph::NodeError => e
+  e.node  # => :parse
+  e.cause # => #<ArgumentError: invalid value for Integer(): "ten">
+end
+```
+
+To catch every error of the gem, rescue `SmartGraph::Error`. The graph does not retry a node, so do it in the node when
+it makes sense:
+
+```ruby
+graph = SmartGraph::Graph.new do |g|
+  g.node(:fetch) do |state|
+    attempts = 0
+    begin
+      attempts += 1
+      { body: state[:source].call }
+    rescue IOError
+      retry if attempts < 3
+      raise
+    end
+  end
+end
+```
+
+## Agents
+
+An agent is a graph in which a model and its tools take turns, until the model asks for no more tools. To use Claude,
+add the `anthropic` gem and set `ANTHROPIC_API_KEY`:
+
+```ruby
+weather = SmartGraph::Tool.new(
+  "get_weather",
+  description: "Get the current weather in a city",
+  parameters: { city: { type: "string", description: "The city, as in Tokyo" } }
+) { |city:| "Sunny in #{city}" }
+
+agent = SmartGraph.agent(
+  model: SmartGraph::Claude.new,
+  system: "You are a concise assistant.",
+  tools: [weather]
+)
+
+result = agent.call(messages: [{ role: "user", content: "How is the weather in Tokyo?" }])
+result[:answer]   # the last text of the model
+result[:messages] # the whole conversation
+```
+
+### Continuing a conversation
+
+Send the messages back, with the new one at the end:
+
+```ruby
+result = agent.call(messages: result[:messages] + [{ role: "user", content: "And in Lima?" }])
+```
+
+### Writing tools
+
+`parameters` has the properties of a JSON schema, and the block gets them as keyword arguments. All are required, unless
+`required` names the ones that are. Give the others a default in the block:
+
+```ruby
+search = SmartGraph::Tool.new(
+  "search_orders",
+  description: "Search the orders of the customer",
+  parameters: {
+    status: { type: "string", enum: %w[open shipped] },
+    limit: { type: "integer", description: "How many orders to return, 10 by default" }
+  },
+  required: [:status]
+) { |status:, limit: 10| [{ id: 1, status: }].first(limit) }
+```
+
+- Return a string, or anything that can be turned into JSON.
+- An error in a tool goes back to the model, with its message, and the model can try again.
+- The model chooses the arguments, so check them in tools that do something sensitive.
+
+### Choosing the Claude model
+
+```ruby
+SmartGraph::Claude.new(model: "claude-opus-5-6", max_tokens: 16_000, output_config: { effort: "high" })
+```
+
+Other options go to the Messages API as they are.
+
+## Agents inside graphs
+
+An agent works on `messages`, and a graph usually has other keys. A block connects them:
+
+```ruby
+writer = SmartGraph.agent(model: SmartGraph::Claude.new, system: "Write one short paragraph.")
+
+graph = SmartGraph::Graph.new do |g|
+  g.node(:write) do |state|
+    result = writer.call(messages: [{ role: "user", content: "Write about #{state[:topic]}" }])
+    { text: result[:answer] }
+  end
+  g.node(:count) { |state| { words: state[:text].split.size } }
+
+  g.edge :write, :count
+end
+
+graph.call(topic: "Ruby") # => { topic: "Ruby", text: "...", words: ... }
+```
+
+## Other models
+
+A model is any object that responds to `call(messages:, tools:, system:)` and returns a `SmartGraph::Reply`. This is all
+it takes to use another provider:
+
+```ruby
+model = lambda do |messages:, tools:, system:|
+  SmartGraph::Reply.new(message: { role: "assistant", content: "Hi" }, text: "Hi")
+end
+
+SmartGraph.agent(model:).call(messages: [{ role: "user", content: "Hello" }])[:answer]
+# => "Hi"
+```
+
+The reference has [what a model gets and returns](REFERENCE.md#models), tools included.
+
+## Testing
+
+Use a lambda in place of the model, so that tests are fast and never reach the network. This one asks for a tool, and
+then answers with its result:
+
+```ruby
+fake = lambda do |messages:, **|
+  if messages.last[:role] == "tool"
+    text = messages.last[:results].first[:content]
+    next SmartGraph::Reply.new(message: { role: "assistant", content: text }, text:)
+  end
+
+  SmartGraph::Reply.new(
+    message: { role: "assistant", content: "" },
+    text: "",
+    tool_calls: [SmartGraph::ToolCall.new(id: "1", name: "get_weather", input: { city: "Tokyo" })]
+  )
+end
+
+agent = SmartGraph.agent(model: fake, tools: [weather])
+agent.call(messages: [{ role: "user", content: "How is the weather in Tokyo?" }])[:answer]
+# => "Sunny in Tokyo"
+```
+
+Nodes and tools are callable on their own too: `weather.call(city: "Tokyo")`.
