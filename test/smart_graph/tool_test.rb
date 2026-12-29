@@ -37,4 +37,12 @@ class ToolTest < Test::Unit::TestCase
 
     assert_equal("noon", tool.call)
   end
+
+  def test_tells_when_the_input_is_not_an_object
+    tool = SmartGraph::Tool.new("w", description: "d", parameters: { city: {} }) { |city:| city }
+
+    error = assert_raise(ArgumentError) { tool.call('{"city":') }
+
+    assert_equal('the arguments are not a JSON object: "{\"city\":"', error.message)
+  end
 end

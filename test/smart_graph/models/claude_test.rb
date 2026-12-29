@@ -4,10 +4,12 @@ require "test_helper"
 require "anthropic"
 
 class ClaudeTest < Test::Unit::TestCase
+  include WithoutGems
+
   URL = "https://api.anthropic.com/v1/messages"
 
   def claude(**)
-    SmartGraph::Claude.new(client: Anthropic::Client.new(api_key: "test", max_retries: 0), **)
+    SmartGraph::Models::Claude.new(client: Anthropic::Client.new(api_key: "test", max_retries: 0), **)
   end
 
   # Answers every request with the next of the replies, and keeps the bodies that were sent.
@@ -123,7 +125,7 @@ class ClaudeTest < Test::Unit::TestCase
     ENV["ANTHROPIC_API_KEY"] = "from-env"
     stub_claude([[text("Hi")], "end_turn"])
 
-    SmartGraph::Claude.new.call(messages: hello)
+    SmartGraph::Models::Claude.new.call(messages: hello)
 
     # The gem picks the header for the key.
     assert_requested(:post, URL) { |request| request.headers.values.any? { |value| value.include?("from-env") } }
@@ -131,24 +133,17 @@ class ClaudeTest < Test::Unit::TestCase
     ENV["ANTHROPIC_API_KEY"] = key
   end
 
-  # Runs the code in a Ruby that has this library, but no gems.
-  def without_gems(code)
-    lib = File.expand_path("../../lib", __dir__)
-    env = { "RUBYOPT" => nil, "RUBYLIB" => nil, "BUNDLE_GEMFILE" => nil }
-    IO.popen(env, [RbConfig.ruby, "--disable-gems", "-I", lib, "-e", code], &:read)
-  end
-
   def test_tells_how_to_add_the_anthropic_gem_when_it_is_missing
     output = without_gems(<<~RUBY)
       require "smart_graph"
       begin
-        SmartGraph::Claude.new
+        SmartGraph::Models::Claude.new
       rescue LoadError => error
         print error.message
       end
     RUBY
 
-    assert_match("bundle add anthropic", output)
+    assert_match("SmartGraph::Models::Claude needs the anthropic gem: bundle add anthropic", output)
   end
 
   def test_requiring_the_library_does_not_load_the_anthropic_gem

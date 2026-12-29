@@ -8,6 +8,7 @@ and a graph is itself a step. Everything else, agents included, is made of those
 ```sh
 bundle add smart_graph
 bundle add anthropic # only to use Claude
+bundle add openai    # only to use OpenAI, or a local model
 ```
 
 It needs Ruby 3.4 or newer, and has no runtime dependencies.
@@ -25,9 +26,15 @@ weather = SmartGraph::Tool.new(
   parameters: { city: { type: "string", description: "The city, as in Tokyo" } }
 ) { |city:| "Sunny in #{city}" }
 
-agent = SmartGraph.agent(model: SmartGraph::Claude.new, tools: [weather])
+agent = SmartGraph.agent(model: SmartGraph::Models::Claude.new, tools: [weather])
 
 agent.call(messages: [{ role: "user", content: "How is the weather in Tokyo?" }])[:answer]
+```
+
+To use a local model instead, as one that Ollama serves:
+
+```ruby
+model = SmartGraph::Models::OpenAI.new(model: "qwen3", base_url: "http://localhost:11434/v1")
 ```
 
 ## Documentation

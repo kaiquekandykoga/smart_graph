@@ -10,8 +10,8 @@ error, see the [reference](REFERENCE.md).
 - [Following a run](#following-a-run)
 - [Handling errors](#handling-errors)
 - [Agents](#agents)
+- [Choosing a model](#choosing-a-model)
 - [Agents inside graphs](#agents-inside-graphs)
-- [Other models](#other-models)
 - [Testing](#testing)
 
 ## A first graph
@@ -191,7 +191,7 @@ weather = SmartGraph::Tool.new(
 ) { |city:| "Sunny in #{city}" }
 
 agent = SmartGraph.agent(
-  model: SmartGraph::Claude.new,
+  model: SmartGraph::Models::Claude.new,
   system: "You are a concise assistant.",
   tools: [weather]
 )
@@ -230,35 +230,48 @@ search = SmartGraph::Tool.new(
 - An error in a tool goes back to the model, with its message, and the model can try again.
 - The model chooses the arguments, so check them in tools that do something sensitive.
 
-### Choosing the Claude model
+## Choosing a model
+
+### Claude
+
+Add the `anthropic` gem, and set `ANTHROPIC_API_KEY`:
 
 ```ruby
-SmartGraph::Claude.new(model: "claude-opus-5-6", max_tokens: 16_000, output_config: { effort: "high" })
+SmartGraph::Models::Claude.new(model: "claude-opus-5-6", max_tokens: 16_000, output_config: { effort: "high" })
 ```
 
 Other options go to the Messages API as they are.
 
-## Agents inside graphs
+### OpenAI
 
-An agent works on `messages`, and a graph usually has other keys. A block connects them:
+Add the `openai` gem, set `OPENAI_API_KEY`, and give the id of a model:
 
 ```ruby
-writer = SmartGraph.agent(model: SmartGraph::Claude.new, system: "Write one short paragraph.")
-
-graph = SmartGraph::Graph.new do |g|
-  g.node(:write) do |state|
-    result = writer.call(messages: [{ role: "user", content: "Write about #{state[:topic]}" }])
-    { text: result[:answer] }
-  end
-  g.node(:count) { |state| { words: state[:text].split.size } }
-
-  g.edge :write, :count
-end
-
-graph.call(topic: "Ruby") # => { topic: "Ruby", text: "...", words: ... }
+SmartGraph::Models::OpenAI.new(model: ENV.fetch("OPENAI_MODEL"))
 ```
 
-## Other models
+Other options go to the Chat Completions API as they are.
+
+### Local models
+
+Ollama, LM Studio, vLLM, llama.cpp and others have an API like the one of OpenAI. Add the `openai` gem, and give the
+address of the server:
+
+```ruby
+SmartGraph::Models::OpenAI.new(model: "qwen3", base_url: "http://localhost:11434/v1", temperature: 0)
+```
+
+No key is needed, and `OPENAI_API_KEY` is not sent to that server. For one that asks for a key, give a client:
+
+```ruby
+client = OpenAI::Client.new(base_url: "https://models.example.com/v1", api_key: ENV.fetch("MODELS_API_KEY"))
+SmartGraph::Models::OpenAI.new(model: "qwen3", client:)
+```
+
+An agent with tools needs a model that was trained to call them, and a server that supports it. Some servers need an
+option for that, as `--jinja` in llama.cpp or `--enable-auto-tool-choice` in vLLM.
+
+### Any other model
 
 A model is any object that responds to `call(messages:, tools:, system:)` and returns a `SmartGraph::Reply`. This is all
 it takes to use another provider:
@@ -273,6 +286,28 @@ SmartGraph.agent(model:).call(messages: [{ role: "user", content: "Hello" }])[:a
 ```
 
 The reference has [what a model gets and returns](REFERENCE.md#models), tools included.
+
+A conversation is kept in the form of its provider, so continue it with the same kind of model.
+
+## Agents inside graphs
+
+An agent works on `messages`, and a graph usually has other keys. A block connects them:
+
+```ruby
+writer = SmartGraph.agent(model: SmartGraph::Models::Claude.new, system: "Write one short paragraph.")
+
+graph = SmartGraph::Graph.new do |g|
+  g.node(:write) do |state|
+    result = writer.call(messages: [{ role: "user", content: "Write about #{state[:topic]}" }])
+    { text: result[:answer] }
+  end
+  g.node(:count) { |state| { words: state[:text].split.size } }
+
+  g.edge :write, :count
+end
+
+graph.call(topic: "Ruby") # => { topic: "Ruby", text: "...", words: ... }
+```
 
 ## Testing
 
