@@ -180,7 +180,7 @@ The input and the output depend on the type. They are the objects of the run and
 | --- | --- | --- |
 | `:graph` | The state it got. | The final state. |
 | `:node` | The state. | What it returned, `{}` for `nil`. |
-| `:model` | A hash with `messages`, `tools` and `system`, and `schema` when there is one. | The `Reply`, with its `usage` and `model`. |
+| `:model` | A hash with `messages`, `tools` and `system`, and `schema` when there is one. Also `model` and `options`, when the model [tells them](#trace_details). | The `Reply`, with its `usage` and `model`. |
 | `:tool` | The arguments from the model. | What the block returned. |
 
 - A graph that is a node gives events of both types, with the node as the parent of the graph.
@@ -332,6 +332,24 @@ return a part of it as the answer. An agent raises `TypeError` when the model re
 Like any error of a model in an agent, it is the `cause` of a [`NodeError`](#nodeerror).
 
 [Usage](USAGE.md#your-own-model) has a complete example.
+
+### `trace_details`
+
+A model can also have this method, without arguments, to tell a [trace](#smartgraphtrace) what it asks for. It returns a
+hash, of which these keys are added to the input of the `:start` event:
+
+| Key | Description |
+| --- | --- |
+| `model` | The id of the model that is asked. The `model` of the reply is the one that answered. |
+| `options` | A hash with the settings of the call, such as `temperature`. |
+
+Do not put a key or a client in it. It is only called inside a trace. When it raises a `StandardError`, or returns
+something that is not a hash, a warning is printed, and the event goes without the two keys. So do the events of a model
+without the method, such as a lambda.
+
+`SmartGraph::Models::Anthropic` and `SmartGraph::Models::OpenAI` have it, with the options that they were given. For
+Claude, these include `max_tokens`. `request_options`, which the gems take for the HTTP request, are left out, as their
+headers can have a key. So is the client. Any other option is there as it was given, also one with a secret in it.
 
 ### `SmartGraph::Reply.new(message:, text:, tool_calls: [], data: nil, usage: nil, model: nil)`
 

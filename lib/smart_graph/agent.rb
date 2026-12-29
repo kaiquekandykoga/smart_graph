@@ -5,7 +5,8 @@ require "json"
 module SmartGraph
   # A graph in which a model and its tools take turns, until the model asks for no tool.
   #
-  # @param model [#call] takes +messages:+, +tools:+ and +system:+, and +schema:+ when there is one, and returns a Reply
+  # @param model [#call] takes +messages:+, +tools:+ and +system:+, and +schema:+ when there is one, and returns a
+  #   Reply. It may tell +{ model:, options: }+ with +trace_details+, for the events of SmartGraph.trace
   # @param tools [Array<Tool>]
   # @param system [String, nil] the system prompt
   # @param max_steps [Integer] as in Graph.new, 100 when not given
@@ -43,7 +44,8 @@ module SmartGraph
   # Calls a model once, as an agent does in each of its turns. Inside SmartGraph.trace it is a +:model+ event, which a
   # direct +model.call+ is not. The tools that the reply asks for are not run.
   #
-  # @param model [#call] takes +messages:+, +tools:+ and +system:+, and +schema:+ when there is one, and returns a Reply
+  # @param model [#call] takes +messages:+, +tools:+ and +system:+, and +schema:+ when there is one, and returns a
+  #   Reply. It may tell +{ model:, options: }+ with +trace_details+, for the events of SmartGraph.trace
   # @param messages [Array<Hash>] the conversation
   # @param tools [Array<Tool>]
   # @param system [String, nil] the system prompt
@@ -73,7 +75,7 @@ module SmartGraph
   private_class_method :schema_option
 
   def self.call_model(model, wanted, **request)
-    Tracer.span(:model, model.class.to_s, request) do
+    Tracer.span(:model, model.class.to_s, model_input(model, request)) do
       reply = model.call(**request)
       raise TypeError, "the model has to return a SmartGraph::Reply, not a #{reply.class}" unless reply.is_a?(Reply)
 
@@ -81,6 +83,17 @@ module SmartGraph
     end
   end
   private_class_method :call_model
+
+  # The request and, inside a trace, which model gets it, when the model tells that with trace_details.
+  def self.model_input(model, request)
+    return request unless Tracer.active? && model.respond_to?(:trace_details)
+
+    request.merge(model.trace_details.slice(:model, :options))
+  rescue StandardError => e
+    warn "SmartGraph: the trace details of the model failed: #{e.class}: #{e.message.tr("\n", " ")}"
+    request
+  end
+  private_class_method :model_input
 
   # What the model node writes, which has data only with a schema.
   def self.update_of(reply, wanted)
