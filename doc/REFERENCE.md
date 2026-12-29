@@ -10,6 +10,7 @@ see [usage](USAGE.md).
 - [SmartGraph.trace](#smartgraphtrace)
 - [SmartGraph::Event](#smartgraphevent)
 - [SmartGraph.agent](#smartgraphagent)
+- [SmartGraph.ask](#smartgraphask)
 - [SmartGraph::Tool](#smartgraphtool)
 - [Schemas](#schemas)
 - [Models](#models)
@@ -133,8 +134,9 @@ Raises `ArgumentError` when the hook does not respond to `call`, or without a bl
 node gives to a thread that was already running, as in a thread pool, is not traced. Other threads of the app are not
 affected.
 
-**Models and tools.** Those that an agent calls are reported, and not the ones that your own code calls. A tool that the
-model asked for and does not exist gives no event.
+**Models and tools.** A model is reported when an agent or [`SmartGraph.ask`](#smartgraphask) calls it, and a tool when
+an agent does. Those that your own code calls directly, as with `model.call`, give no event. Neither does a tool that
+the model asked for and does not exist.
 
 **Threads.** Parallel nodes call the hook from their own threads, possibly at the same time.
 
@@ -166,7 +168,7 @@ The input and the output depend on the type. They are the objects of the run and
 | --- | --- | --- |
 | `:graph` | The state it got. | The final state. |
 | `:node` | The state. | What it returned, `{}` for `nil`. |
-| `:model` | A hash with `messages`, `tools` and `system`, and `schema` when the agent has one. | The `Reply`, with its `usage` and `model`. |
+| `:model` | A hash with `messages`, `tools` and `system`, and `schema` when there is one. | The `Reply`, with its `usage` and `model`. |
 | `:tool` | The arguments from the model. | What the block returned. |
 
 - A graph that is a node gives events of both types, with the node as the parent of the graph.
@@ -210,6 +212,31 @@ the message of the error, or the name of the unknown tool, as a result marked as
 The state does not have the tokens that the agent used. They are in the `usage` of each reply, which
 [`SmartGraph.trace`](#smartgraphtrace) gives, as [usage](USAGE.md#counting-tokens) shows.
 
+## SmartGraph.ask
+
+### `SmartGraph.ask(model:, messages:, tools: [], system: nil, schema: nil)`
+
+Calls a [model](#models) once, and returns its
+[`Reply`](#smartgraphreplynewmessage-text-tool_calls--data-nil-usage-nil-model-nil).
+It works with any model, also one of your own, and gives the `:model` events of [`SmartGraph.trace`](#smartgraphtrace),
+which `model.call` alone does not.
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `model:` | `#call` | A [model](#models). |
+| `messages:` | `Array<Hash>` | The conversation. |
+| `tools:` | `Array<Tool>` | The tools the model may ask for. They are not run: what it asks for is in `tool_calls`. |
+| `system:` | `String`, `nil` | The system prompt. |
+| `schema:` | `Hash`, `nil` | A [JSON schema](#schemas) that the reply has to match. |
+
+With a `schema`, the text of the reply is parsed and checked, whatever the model did, and the value is the `data` of the
+reply. A reply that asks for tools is not checked, and has no `data`.
+
+Raises `ArgumentError` before the model is called when it does not respond to `call`, when two tools have the same name,
+or when the schema is not a supported one. Raises `InvalidReplyError` when the reply does not match the schema, and
+`TypeError` when the model returns something that is not a `Reply`. The errors of the model pass through. Inside a node,
+all of them become the `cause` of a [`NodeError`](#nodeerror).
+
 ## SmartGraph::Tool
 
 A function that a model may ask to run.
@@ -241,8 +268,9 @@ its provider.
 
 ## Schemas
 
-A JSON schema, as a hash with symbol or string keys, for `SmartGraph.agent` and for the `call` of a model. It is sent to
-the provider as it is, and the gem checks the reply against it. Hashes in the parsed value have symbol keys.
+A JSON schema, as a hash with symbol or string keys, for `SmartGraph.agent`, `SmartGraph.ask` and the `call` of a
+model. It is sent to the provider as it is, and the gem checks the reply against it. Hashes in the parsed value have
+symbol keys.
 
 | Keyword | Checked |
 | --- | --- |
@@ -269,11 +297,12 @@ A model is any object that responds to `call(messages:, tools:, system:)` and re
 | Argument | Type | Description |
 | --- | --- | --- |
 | `messages:` | `Array<Hash>` | The conversation so far. |
-| `tools:` | `Array<Tool>` | The tools of the agent. Empty when it has none. |
+| `tools:` | `Array<Tool>` | The tools it may ask for. Empty when there are none. |
 | `system:` | `String`, `nil` | The system prompt. |
-| `schema:` | `Hash` | The [JSON schema](#schemas) for the reply. Only given when the agent has one, so a model that does not support it can leave it out. |
+| `schema:` | `Hash` | The [JSON schema](#schemas) for the reply. Only given when there is one, so a model that does not support it can leave it out. |
 
-The agent parses and checks the `text` of the reply itself, so a model only has to ask its provider for JSON.
+`SmartGraph.agent` and `SmartGraph.ask` parse and check the `text` of the reply themselves, so a model only has to
+ask its provider for JSON.
 
 The conversation has the messages given to the agent, the `message` of each reply as the model returned it, and the
 results of the tools, in one message for each reply that asked for them:
@@ -287,7 +316,7 @@ this message into what its provider takes.
 
 When a reply is cut off or refused, raise [`IncompleteReplyError`](#incompletereplyerror) with the reason, rather than
 return a part of it as the answer. An agent raises `TypeError` when the model returns something that is not a `Reply`.
-Like any error of a model, it is the `cause` of a [`NodeError`](#nodeerror).
+Like any error of a model in an agent, it is the `cause` of a [`NodeError`](#nodeerror).
 
 [Usage](USAGE.md#your-own-model) has a complete example.
 
@@ -341,7 +370,8 @@ Raises `LoadError` when there is no `client` and the `anthropic` gem is not inst
 
 ### `anthropic.call(messages:, tools: [], system: nil, schema: nil)`
 
-Sends the conversation and returns a `Reply`. An agent does this for you, but it also works alone:
+Sends the conversation and returns a `Reply`. An agent does this for you, but it also works alone. Use
+[`SmartGraph.ask`](#smartgraphask) instead to have it traced:
 
 ```ruby
 SmartGraph::Models::Anthropic.new.call(messages: [{ role: "user", content: "Hello" }]).text
@@ -412,7 +442,7 @@ All are a `SmartGraph::Error`, which is a `StandardError`.
 | `IncompleteReplyError` | The reply of the model is not complete, as when it refused or reached the limit of tokens. |
 | `InvalidReplyError` | The reply of the model is not JSON, or does not match the schema. |
 
-Wrong arguments to `Graph.new`, `Tool.new`, `Models::OpenAI.new` and `SmartGraph.agent` raise Ruby's
+Wrong arguments to `Graph.new`, `Tool.new`, `Models::OpenAI.new`, `SmartGraph.agent` and `SmartGraph.ask` raise Ruby's
 `ArgumentError`, as told above.
 
 ### `NodeError`
