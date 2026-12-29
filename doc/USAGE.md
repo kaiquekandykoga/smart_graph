@@ -74,6 +74,25 @@ graph.call(topic: "Ruby")
 # => { topic: "Ruby", text: "About Ruby", drafts: 2, approved: true }
 ```
 
+When a node or a router reads what earlier rounds left, give the key a `merge` with an initial value, so that it is there
+in the first round too:
+
+```ruby
+graph = SmartGraph::Graph.new do |g|
+  g.merge(:attempts, initial: []) { |old, new| old + new }
+
+  g.node(:try) { |state| { attempts: ["try #{state[:attempts].size + 1}"] } }
+
+  g.edge(:try) { |state| state[:attempts].size < 3 ? :try : SmartGraph::FINISH }
+end
+
+graph.call
+# => { attempts: ["try 1", "try 2", "try 3"] }
+```
+
+The block of `merge` tells how to combine the value in the state with a new one. A value in the input takes the place of
+the initial one: `graph.call(attempts: ["try 0"])` goes on from there.
+
 A loop that never ends is stopped after 100 steps. Change the limit with `SmartGraph::Graph.new(max_steps: 20)`.
 
 ## Running nodes in parallel

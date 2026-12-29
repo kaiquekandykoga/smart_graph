@@ -14,9 +14,9 @@ module SmartGraph
         @max_steps = max_steps
       end
 
-      def call(input)
+      def call(input, initials)
         check_state(input, "the input")
-        state = input.dup.freeze
+        state = input.merge(initials) { |_key, given, _initial| given }.freeze
         active = [@start]
         number = 0
         until active.empty?

@@ -39,8 +39,8 @@ The graph is frozen once it is built, so one can be shared between threads, as l
 
 ### `graph.call(state = {}) { |step| ... }`
 
-Runs the graph until no node is left to run, and returns the final state: a frozen hash with the input and all that the
-nodes wrote.
+Runs the graph until no node is left to run, and returns the final state: a frozen hash with the input, the
+initial values of the [merges](#gmergekey-initial--old-new--) and all that the nodes wrote.
 
 | Argument | Type | Description |
 | --- | --- | --- |
@@ -74,11 +74,19 @@ Tells what runs after the node `from`: either the nodes in `to`, or those that t
 
 Starts at this node, rather than at the first one that was added. Can be given once.
 
-### `g.merge(key) { |old, new| ... }`
+### `g.merge(key, initial:) { |old, new| ... }`
 
 Tells how to combine a new value of `key` with the one in the state. Can be given once for each key.
 
-The block is only called when the state already has the key. The first value is written as it is.
+The block is only called when the state already has the key. Otherwise, the value is written as it is.
+
+`initial:` is optional, and is what the state has for the key from the start of a run. The first new value is then
+combined with it.
+
+- A `key` in the input wins, even when it is `nil`. It takes the place of the initial value, and is not combined with it.
+- The graph keeps a copy, frozen with all that is in it, so runs do not share a value that can change. One that cannot be
+  copied and frozen, such as a proc, raises `InvalidGraph`.
+- `key` has to be a symbol.
 
 ## How a graph runs
 
@@ -104,6 +112,8 @@ branches of different lengths, runs in each of them.
 
 - For a key with a `merge` in both, only what the inner graph added goes back, so nothing is merged twice.
 - For a key with a `merge` only in the inner graph, its final value goes back.
+- An initial value of the inner graph is not something that it wrote, so it does not go back alone. It is only used when
+  the state of the outer graph does not have the key.
 - The block of `call` gets the steps of the outer graph only. [`SmartGraph.trace`](#smartgraphtrace) reaches the inner
   one too.
 - Each graph counts its own steps for `max_steps`.
