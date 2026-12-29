@@ -22,10 +22,22 @@ module SmartGraph
       # @param messages [Array<Hash>] the conversation
       # @param tools [Array<Tool>]
       # @param system [String, nil]
-      # @return [Reply]
-      def call(messages:, tools: [], system: nil)
-        response = @client.chat.completions.create(**request(messages, tools, system))
-        choice = response.choices.first
+      # @param schema [Hash, nil] a JSON schema that the reply has to match
+      # @return [Reply] with the parsed value as +data+, when there is a schema and the reply asks for no tool
+      # @raise [ArgumentError] when the schema is not supported, before anything is sent
+      # @raise [IncompleteReplyError]
+      # @raise [InvalidReplyError] when the reply is not JSON, or does not match the schema
+      def call(messages:, tools: [], system: nil, schema: nil)
+        # Made first, so that a schema that is not supported sends nothing.
+        wanted = Schema.new(schema) unless schema.nil?
+        response = @client.chat.completions.create(**request(messages, tools, system, schema))
+        reply = reply_of(response.choices.first)
+        wanted ? wanted.check(reply) : reply
+      end
+
+      private
+
+      def reply_of(choice)
         message = choice.message
         raise IncompleteReplyError, choice.finish_reason unless COMPLETE.include?(choice.finish_reason)
         # A refusal comes with the finish reason "stop".
@@ -34,8 +46,6 @@ module SmartGraph
         tool_calls = message.tool_calls.to_a.map { |call| tool_call(call) }
         Reply.new(message: assistant(message), text: message.content.to_s, tool_calls:)
       end
-
-      private
 
       def default_client(base_url)
         require "openai"
@@ -49,12 +59,18 @@ module SmartGraph
         raise LoadError, "SmartGraph::Models::OpenAI needs the openai gem: bundle add openai"
       end
 
-      def request(messages, tools, system)
+      def request(messages, tools, system, schema)
         messages = messages.flat_map { |message| encode(message) }
         messages.unshift({ role: "system", content: system }) unless system.nil?
         request = { model: @model, messages: }
         request[:tools] = tools.map { |tool| definition(tool) } unless tools.empty?
-        request.merge(@options)
+        request.merge!(@options)
+        request[:response_format] = response_format(schema) if schema
+        request
+      end
+
+      def response_format(schema)
+        { type: "json_schema", json_schema: { name: "reply", schema:, strict: true } }
       end
 
       # The results of the tools are the only messages that the API has another shape for, one for each call.

@@ -11,6 +11,7 @@ error, see the [reference](REFERENCE.md).
 - [Tracing](#tracing)
 - [Handling errors](#handling-errors)
 - [Agents](#agents)
+- [Structured output](#structured-output)
 - [Choosing a model](#choosing-a-model)
 - [Agents inside graphs](#agents-inside-graphs)
 - [Testing](#testing)
@@ -269,6 +270,51 @@ search = SmartGraph::Tool.new(
 - An error in a tool goes back to the model, with its message, and the model can try again.
 - The model chooses the arguments, so check them in tools that do something sensitive.
 
+## Structured output
+
+To get data rather than text, give the agent a JSON schema. The same one works with every model:
+
+```ruby
+person = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    role: { type: "string", enum: %w[admin member] },
+    email: { type: ["string", "null"], pattern: "^[^@ ]+@[^@ ]+$" }
+  },
+  required: %w[name role email],
+  additionalProperties: false
+}
+
+extract = SmartGraph.agent(model: SmartGraph::Models::Anthropic.new, schema: person)
+
+result = extract.call(messages: [{ role: "user", content: "Ana (ana@example.com) runs the place." }])
+result[:data]   # => { name: "Ana", role: "admin", email: "ana@example.com" }
+result[:answer] # the same, as the text that the model wrote
+```
+
+The schema goes to the provider, and the reply is checked against it too, as a server may ignore it. One that is not
+JSON, or does not match, raises `SmartGraph::InvalidReplyError`, as the cause of a `NodeError`:
+
+```ruby
+begin
+  extract.call(messages: [{ role: "user", content: "Ana runs the place." }])
+rescue SmartGraph::NodeError => e
+  raise unless e.root_cause.is_a?(SmartGraph::InvalidReplyError)
+
+  e.root_cause.message # => "the reply does not match the schema: $.name has to be a string"
+  e.root_cause.text    # what the model wrote
+end
+```
+
+- Providers are strict about schemas. To work with all, make the outer type an object, set `additionalProperties: false`
+  in every object, and require every property. One that may be missing can have the type `["string", "null"]`.
+- Only a part of JSON schema can be checked, and a schema with anything else is refused at once. The reference has
+  [what is supported](REFERENCE.md#schemas).
+- The agent can have tools too. Only its last reply has to match.
+
+A model also takes a schema in a call of its own, with no agent: `model.call(messages:, schema: person).data`.
+
 ## Choosing a model
 
 ### Anthropic
@@ -397,6 +443,9 @@ SmartGraph.agent(model: LlamaCpp.new(base_url: "http://localhost:8080"), tools: 
 
 Give it the address that your server listens on. It is an example to start from: `SmartGraph::Models::OpenAI` works with
 llama.cpp too, as [told above](#local-models), and is the simpler choice when you can add the `openai` gem.
+
+For [structured output](#structured-output), a model also has to take `schema:`, and send it to its provider. The agent
+gives it only when it has one, and checks the reply itself, so the models above work for plain replies as they are.
 
 The reference has [what a model gets and returns](REFERENCE.md#models), tools included.
 

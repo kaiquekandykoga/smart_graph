@@ -111,4 +111,72 @@ class AgentTest < Test::Unit::TestCase
 
     assert_raise(SmartGraph::StepLimitError) { agent.call(messages: [user("Go")]) }
   end
+
+  def test_a_reply_has_no_data_unless_told
+    message = { role: "assistant", content: "Hi" }
+
+    assert_equal(nil, SmartGraph::Reply.new(message:, text: "Hi").data)
+    assert_equal({ a: 1 }, SmartGraph::Reply.new(message:, text: "Hi", data: { a: 1 }).data)
+  end
+
+  CITY = { type: "object", properties: { city: { type: "string" } }, required: ["city"] }.freeze
+
+  def test_a_schema_that_is_not_supported_is_refused_at_once
+    error = assert_raise(ArgumentError) { SmartGraph.agent(model: ->(**) {}, schema: { minimum: 1 }) }
+
+    assert_equal("the schema has a keyword that is not supported: minimum", error.message)
+  end
+
+  def test_checks_the_text_of_the_final_reply_and_adds_the_data_to_the_state
+    agent = SmartGraph.agent(model: ->(**) { reply('{"city":"Tokyo"}') }, schema: CITY)
+
+    result = agent.call(messages: [user("Where?")])
+
+    assert_equal({ city: "Tokyo" }, result[:data])
+    assert_equal('{"city":"Tokyo"}', result[:answer])
+  end
+
+  def test_a_turn_that_asks_for_tools_is_not_checked
+    turns = [reply("Working", call_of("w")), reply('{"city":"Tokyo"}')]
+    agent = SmartGraph.agent(model: ->(**) { turns.shift }, tools: [tool("w") { "ok" }], schema: CITY)
+    data = []
+
+    result = agent.call(messages: [user("Where?")]) { |step| data << step.state[:data] if step.updates.key?(:model) }
+
+    assert_equal([nil, { city: "Tokyo" }], data)
+    assert_equal({ city: "Tokyo" }, result[:data])
+  end
+
+  def test_passes_the_schema_to_the_model_only_when_there_is_one
+    seen = []
+    model = lambda do |**request|
+      seen << request
+      reply('{"city":"Tokyo"}')
+    end
+
+    SmartGraph.agent(model:, schema: CITY).call(messages: [user("Where?")])
+    plain = SmartGraph.agent(model:).call(messages: [user("Where?")])
+    assert_same(CITY, seen.first[:schema])
+    assert_equal(%i[messages system tools], seen.last.keys.sort)
+    assert_equal(%i[answer messages tool_calls], plain.keys.sort)
+    strict = ->(messages:, tools:, system:) { reply([messages.size, tools, system].inspect) }
+    assert_equal("[1, [], nil]", SmartGraph.agent(model: strict).call(messages: [user("Hello")])[:answer])
+  end
+
+  def test_a_final_reply_that_does_not_match_is_an_error_of_the_model
+    events = []
+    agent = SmartGraph.agent(model: ->(**) { reply('{"city":1}') }, schema: CITY)
+
+    error = SmartGraph.trace(->(event) { events << event }) do
+      assert_raise(SmartGraph::NodeError) { agent.call(messages: [user("Where?")]) }
+    end
+
+    assert_equal(:model, error.node)
+    assert_equal(SmartGraph::InvalidReplyError, error.cause.class)
+    assert_same(error.cause, error.root_cause)
+    assert_equal("the reply does not match the schema: $.city has to be a string", error.cause.message)
+    model = events.select { |event| event.type == :model }
+    assert_equal(%i[start error], model.map(&:phase))
+    assert_same(CITY, model.first.input[:schema])
+  end
 end

@@ -18,9 +18,22 @@ module SmartGraph
       # @param messages [Array<Hash>] the conversation
       # @param tools [Array<Tool>]
       # @param system [String, nil]
-      # @return [Reply]
-      def call(messages:, tools: [], system: nil)
-        response = @client.messages.create(**request(messages, tools, system))
+      # @param schema [Hash, nil] a JSON schema that the reply has to match
+      # @return [Reply] with the parsed value as +data+, when there is a schema and the reply asks for no tool
+      # @raise [ArgumentError] when the schema is not supported, before anything is sent
+      # @raise [IncompleteReplyError]
+      # @raise [InvalidReplyError] when the reply is not JSON, or does not match the schema
+      def call(messages:, tools: [], system: nil, schema: nil)
+        # Made first, so that a schema that is not supported sends nothing.
+        wanted = Schema.new(schema) unless schema.nil?
+        response = @client.messages.create(**request(messages, tools, system, schema))
+        reply = reply_of(response)
+        wanted ? wanted.check(reply) : reply
+      end
+
+      private
+
+      def reply_of(response)
         raise IncompleteReplyError, response.stop_reason unless COMPLETE.include?(response.stop_reason)
 
         # "parsed" is added by the gem, and the API does not take it back.
@@ -29,8 +42,6 @@ module SmartGraph
         tool_calls = of_type(blocks, "tool_use").map { |block| ToolCall.new(**block.slice(:id, :name, :input)) }
         Reply.new(message: { role: "assistant", content: blocks }, text:, tool_calls:)
       end
-
-      private
 
       def default_client
         require "anthropic"
@@ -41,12 +52,21 @@ module SmartGraph
         raise LoadError, "SmartGraph::Models::Anthropic needs the anthropic gem: bundle add anthropic"
       end
 
-      def request(messages, tools, system)
+      def request(messages, tools, system, schema)
         request = { model: @model, max_tokens: @max_tokens, messages: messages.map { |message| encode(message) } }
         request[:tools] = tools.map { |tool| definition(tool) } unless tools.empty?
         # The gem calls it system_, as Kernel has a system method.
         request[:system_] = system unless system.nil?
-        request.merge(@options)
+        request.merge!(@options)
+        request[:output_config] = output_config(schema) if schema
+        request
+      end
+
+      # Keeps the other settings of the options, as the effort. The gem calls the format format_, as Kernel has a
+      # format method, and takes a Hash or an OutputConfig.
+      def output_config(schema)
+        given = @options[:output_config].to_h.transform_keys(&:to_sym).except(:format_)
+        given.merge(format: { type: "json_schema", schema: })
       end
 
       # The results of the tools are the only messages that the API has another shape for.

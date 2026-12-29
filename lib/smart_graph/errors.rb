@@ -44,6 +44,17 @@ module SmartGraph
     end
   end
 
+  # The text of a reply is not JSON, or does not match the schema. The cause of the first is the JSON::ParserError.
+  class InvalidReplyError < Error
+    # @return [String] the text of the reply
+    attr_reader :text
+
+    def initialize(text, problem)
+      @text = text
+      super("the reply #{problem}")
+    end
+  end
+
   # An input or an update is not a Hash with symbol keys.
   class InvalidStateError < Error; end
 end

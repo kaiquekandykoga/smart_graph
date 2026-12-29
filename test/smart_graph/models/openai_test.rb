@@ -217,4 +217,62 @@ class OpenAITest < Test::Unit::TestCase
   def test_requiring_the_library_does_not_load_the_openai_gem
     assert_equal("nil", without_gems('require "smart_graph"; print defined?(::OpenAI).inspect'))
   end
+
+  PERSON = { type: "object", properties: { name: { type: "string" } }, required: ["name"],
+             additionalProperties: false, description: "Who" }.freeze
+
+  def test_sends_the_schema_as_a_strict_response_format
+    bodies = stub_openai([assistant('{"name":"Ana"}'), "stop"])
+
+    openai.call(messages: hello, schema: PERSON)
+
+    json_schema = { "name" => "reply", "schema" => JSON.parse(JSON.generate(PERSON)), "strict" => true }
+    assert_equal({ "type" => "json_schema", "json_schema" => json_schema }, bodies.first["response_format"])
+  end
+
+  def test_the_schema_wins_over_a_response_format_of_the_options
+    bodies = stub_openai([assistant('{"name":"Ana"}'), "stop"])
+
+    openai(response_format: { type: "json_object" }, temperature: 0).call(messages: hello, schema: PERSON)
+
+    assert_equal(["json_schema", 0], [bodies.first["response_format"]["type"], bodies.first["temperature"]])
+  end
+
+  def test_returns_the_parsed_value_of_the_reply_as_its_data
+    stub_openai([assistant('{"name":"Ana"}'), "stop"], [assistant("Hi"), "stop"])
+
+    assert_equal({ name: "Ana" }, openai.call(messages: hello, schema: PERSON).data)
+    assert_nil(openai.call(messages: hello).data)
+  end
+
+  def test_checks_the_final_reply_only
+    asking = assistant("Let me see.", tool_calls: [tool_call("call_1", "w", "{}")])
+    stub_openai([asking, "tool_calls"], [assistant('{"na'), "length"], [assistant('{"name":1}'), "stop"])
+    call = -> { openai.call(messages: hello, schema: PERSON) }
+
+    assert_nil(call.call.data)
+    assert_raise(SmartGraph::IncompleteReplyError) { call.call }
+    error = assert_raise(SmartGraph::InvalidReplyError) { call.call }
+    assert_equal("the reply does not match the schema: $.name has to be a string", error.message)
+  end
+
+  def test_a_schema_that_is_not_supported_sends_nothing
+    assert_raise(ArgumentError) { openai.call(messages: hello, schema: { minimum: 1 }) }
+
+    assert_not_requested(:post, URL)
+  end
+
+  def test_the_same_schema_gives_the_same_data_with_either_provider
+    require "anthropic"
+    stub_openai([assistant('{"name":"Ana"}'), "stop"])
+    message = { id: "msg_1", type: "message", role: "assistant", model: "claude-opus-5-6", stop_reason: "end_turn",
+                content: [{ type: "text", text: '{"name":"Ana"}' }], usage: { input_tokens: 1, output_tokens: 1 } }
+    stub_request(:post, "https://api.anthropic.com/v1/messages")
+      .to_return_json(body: message)
+    claude = SmartGraph::Models::Anthropic.new(client: Anthropic::Client.new(api_key: "test", max_retries: 0))
+
+    data = [openai, claude].map { |model| SmartGraph.agent(model:, schema: PERSON).call(messages: hello)[:data] }
+
+    assert_equal([{ name: "Ana" }] * 2, data)
+  end
 end
