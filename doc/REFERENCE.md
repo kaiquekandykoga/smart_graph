@@ -357,10 +357,30 @@ Wrong arguments to `Graph.new`, `Tool.new`, `Models::OpenAI.new` and `SmartGraph
 ### `NodeError`
 
 - `node`: the name of the node, as a symbol.
-- `cause`: the original error.
+- `cause`: the error that the node raised.
+- `path`: the names of the nodes from the outer graph to the one that failed, as a frozen array of symbols.
+- `root_cause`: the first error down the chain of causes that is not a `NodeError`.
 
-Any error of a graph that is a node is wrapped too, so its `cause` can be another `NodeError`. The same goes for the
-errors of a model in an agent: they are the `cause` of the `NodeError` of the node `:model`.
+Any error of a graph that is a node is wrapped too, so its `cause` can be another `NodeError`. The message names the
+path once, and then the root cause:
+
+```ruby
+inner = SmartGraph::Graph.new { |g| g.node(:clone) { raise "gh failed: x" } }
+outer = SmartGraph::Graph.new { |g| g.node :a, inner }
+
+begin
+  outer.call
+rescue SmartGraph::NodeError => e
+  e.message    # => "node :a > :clone failed: RuntimeError: gh failed: x"
+  e.node       # => :a
+  e.path       # => [:a, :clone]
+  e.cause      # => the NodeError of :clone
+  e.root_cause # => #<RuntimeError: gh failed: x>
+end
+```
+
+When the graph is not nested, `path` has only `node`, and `root_cause` is `cause`. The errors of a model in an agent are
+the `cause` of the `NodeError` of the node `:model`.
 
 Errors that are not a `StandardError`, such as `Interrupt`, are not wrapped.
 

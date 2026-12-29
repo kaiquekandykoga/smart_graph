@@ -197,6 +197,8 @@ rescue SmartGraph::NodeError => e
 end
 ```
 
+When graphs are nested, `e.path` has the nodes down to the one that failed, and `e.root_cause` is the original error.
+
 To catch every error of the gem, rescue `SmartGraph::Error`. The graph does not retry a node, so do it in the node when
 it makes sense:
 

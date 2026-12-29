@@ -174,6 +174,21 @@ class GraphTest < Test::Unit::TestCase
     assert_instance_of(ArgumentError, error.cause)
   end
 
+  def test_the_path_of_a_node_error_that_is_not_nested_is_its_node
+    graph = SmartGraph::Graph.new { |g| g.node(:boom) { raise ArgumentError, "bad" } }
+
+    path = assert_raise(SmartGraph::NodeError) { graph.call }.path
+    assert_equal([:boom], path)
+    assert_predicate(path, :frozen?)
+  end
+
+  def test_the_root_cause_of_a_node_error_that_is_not_nested_is_its_cause
+    graph = SmartGraph::Graph.new { |g| g.node(:boom) { raise ArgumentError, "bad" } }
+
+    error = assert_raise(SmartGraph::NodeError) { graph.call }
+    assert_same(error.cause, error.root_cause)
+  end
+
   def test_an_error_in_a_router_is_an_error_of_its_node
     graph = SmartGraph::Graph.new do |g|
       g.node(:a) { nil }

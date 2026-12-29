@@ -10,14 +10,23 @@ module SmartGraph
   # Two nodes of one step wrote a key that has no merge.
   class ConflictError < Error; end
 
-  # A node, or its router, raised an error, which is the cause.
+  # A node, or its router, raised an error, which is the cause. When graphs are nested, the cause can be the NodeError
+  # of the inner graph, and the message names the whole path and the root cause.
   class NodeError < Error
     # @return [Symbol] the name of the node
     attr_reader :node
 
+    # @return [Array<Symbol>] the names of the nodes from the outer graph to the one that failed, frozen
+    attr_reader :path
+
+    # @return [Exception] the first error down the chain of causes that is not a NodeError
+    attr_reader :root_cause
+
     def initialize(node, error)
       @node = node
-      super("node #{node.inspect} failed: #{error.class}: #{error.message}")
+      @path = (error.is_a?(NodeError) ? [node, *error.path] : [node]).freeze
+      @root_cause = error.is_a?(NodeError) ? error.root_cause : error
+      super("node #{@path.map(&:inspect).join(" > ")} failed: #{@root_cause.class}: #{@root_cause.message}")
     end
   end
 
