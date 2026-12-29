@@ -57,8 +57,9 @@ module SmartGraph
         input, output = usage&.values_at(:input_tokens, :output_tokens)
         return unless input && output
 
-        cached = usage.values_at(:cache_creation_input_tokens, :cache_read_input_tokens).sum(&:to_i)
-        Usage.new(input_tokens: input + cached, output_tokens: output)
+        read, write = usage.values_at(:cache_read_input_tokens, :cache_creation_input_tokens)
+        Usage.new(input_tokens: input + read.to_i + write.to_i, output_tokens: output,
+                  cache_read_tokens: read, cache_write_tokens: write)
       end
 
       def default_client

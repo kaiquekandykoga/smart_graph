@@ -257,6 +257,15 @@ counter.totals # => { ["claude-opus-5-6", :input] => 1240, ["claude-opus-5-6", :
 `usage` is `nil` when the server does not tell it. A call that fails has no reply, so its tokens are not counted, even
 when the provider charges for them, as for a reply that was cut off.
 
+`input_tokens` counts all of the input. The parts of it that were read from a cache and written to one, which have other
+prices, are `cache_read_tokens` and `cache_write_tokens`. Each is `nil` when the server does not tell it:
+
+```ruby
+usage = reply.usage
+usage # => #<data SmartGraph::Usage input_tokens=1200, output_tokens=80, cache_read_tokens=1000, cache_write_tokens=nil>
+uncached = usage.input_tokens - usage.cache_read_tokens.to_i - usage.cache_write_tokens.to_i # => 200
+```
+
 ## Handling errors
 
 An error in a node raises `SmartGraph::NodeError`, which tells the node and keeps the original error as its cause:

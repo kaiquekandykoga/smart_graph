@@ -125,10 +125,14 @@ class AnthropicTest < Test::Unit::TestCase
   def test_counts_the_cached_tokens_as_input
     cached = { input_tokens: 5, cache_creation_input_tokens: 20, cache_read_input_tokens: 100, output_tokens: 7 }
     none = { input_tokens: 5, cache_creation_input_tokens: nil, output_tokens: 7 }
-    stub_anthropic([[text("Hi")], "end_turn", { usage: cached }], [[text("Hi")], "end_turn", { usage: none }])
+    zero = { input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 7 }
+    stub_anthropic(*[cached, none, zero].map { |usage| [[text("Hi")], "end_turn", { usage: }] })
 
-    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7), anthropic.call(messages: hello).usage)
+    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7, cache_read_tokens: 100,
+                                       cache_write_tokens: 20), anthropic.call(messages: hello).usage)
     assert_equal(SmartGraph::Usage.new(input_tokens: 5, output_tokens: 7), anthropic.call(messages: hello).usage)
+    assert_equal(SmartGraph::Usage.new(input_tokens: 5, output_tokens: 7, cache_read_tokens: 0,
+                                       cache_write_tokens: 0), anthropic.call(messages: hello).usage)
   end
 
   def test_returns_the_model_that_the_response_names

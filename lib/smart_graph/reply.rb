@@ -10,7 +10,13 @@ module SmartGraph
   end
 
   # The tokens of one call of a model. +input_tokens+ counts all of the input, also what was cached.
-  Usage = Data.define(:input_tokens, :output_tokens)
+  # +cache_read_tokens+ and +cache_write_tokens+ are the parts of +input_tokens+ read from and written to a cache, nil
+  # when the server does not tell.
+  Usage = Data.define(:input_tokens, :output_tokens, :cache_read_tokens, :cache_write_tokens) do
+    def initialize(input_tokens:, output_tokens:, cache_read_tokens: nil, cache_write_tokens: nil)
+      super
+    end
+  end
 
   # A request of the model to run a tool. +input+ is a Hash, or the String that the model wrote if it is not a JSON
   # object.

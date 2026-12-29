@@ -120,7 +120,29 @@ class OpenAITest < Test::Unit::TestCase
               prompt_tokens_details: { cached_tokens: 100 } }
     stub_openai([assistant("Hi"), "stop", { usage: }])
 
-    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7), openai.call(messages: hello).usage)
+    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7, cache_read_tokens: 100),
+                 openai.call(messages: hello).usage)
+  end
+
+  def test_tells_the_tokens_read_from_and_written_to_the_cache
+    details = [{ cached_tokens: 100, cache_write_tokens: 20 }, { cached_tokens: 0, cache_write_tokens: 0 }]
+    stub_openai(*details.map do |prompt_tokens_details|
+      [assistant("Hi"), "stop", { usage: { prompt_tokens: 125, completion_tokens: 7, prompt_tokens_details: } }]
+    end)
+
+    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7, cache_read_tokens: 100,
+                                       cache_write_tokens: 20), openai.call(messages: hello).usage)
+    assert_equal(SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7, cache_read_tokens: 0,
+                                       cache_write_tokens: 0), openai.call(messages: hello).usage)
+  end
+
+  def test_a_usage_has_no_cached_tokens_when_the_response_does_not_tell_them
+    usage = { prompt_tokens: 125, completion_tokens: 7 }
+    usages = [usage, *[nil, {}].map { |prompt_tokens_details| usage.merge(prompt_tokens_details:) }]
+    stub_openai(*usages.map { |told| [assistant("Hi"), "stop", { usage: told }] })
+    expected = SmartGraph::Usage.new(input_tokens: 125, output_tokens: 7)
+
+    usages.size.times { assert_equal(expected, openai.call(messages: hello).usage) }
   end
 
   def test_returns_the_model_that_the_response_names

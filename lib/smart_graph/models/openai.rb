@@ -59,7 +59,12 @@ module SmartGraph
 
       def usage_of(usage)
         input, output = usage&.values_at(:prompt_tokens, :completion_tokens)
-        Usage.new(input_tokens: input, output_tokens: output) if input && output
+        return unless input && output
+
+        # prompt_tokens has the cached ones already.
+        details = usage[:prompt_tokens_details]
+        Usage.new(input_tokens: input, output_tokens: output, cache_read_tokens: details&.[](:cached_tokens),
+                  cache_write_tokens: details&.[](:cache_write_tokens))
       end
 
       def default_client(base_url)
