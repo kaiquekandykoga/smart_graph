@@ -60,6 +60,18 @@ class AnthropicTest < Test::Unit::TestCase
     assert_equal([{ "name" => "w", "description" => "Weather", "input_schema" => schema }], body["tools"])
   end
 
+  def test_tells_the_model_and_the_options_without_the_client_and_the_request_options
+    model = anthropic(model: "claude-test", max_tokens: 10, output_config: { effort: "high" },
+                      request_options: { extra_headers: { "x-key" => "secret" } })
+
+    assert_equal({ model: "claude-test", options: { max_tokens: 10, output_config: { effort: "high" } } },
+                 model.trace_details)
+  end
+
+  def test_tells_only_the_max_tokens_when_there_are_no_options
+    assert_equal({ model: "claude-opus-5-6", options: { max_tokens: 16_000 } }, anthropic.trace_details)
+  end
+
   def test_sends_no_tools_when_there_are_none
     bodies = stub_anthropic([[text("Hi")], "end_turn"])
 

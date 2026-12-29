@@ -22,6 +22,8 @@ module SmartGraph
     # The fiber storage key of the hook and of the id of what is running, which new threads inherit.
     KEY = :smart_graph_trace
 
+    def self.active? = !Fiber[KEY].nil?
+
     # Runs the block, with the events of one graph, node, model or tool around it.
     def self.span(type, name, input, &)
       hook, parent_id = Fiber[KEY]

@@ -31,6 +31,12 @@ module SmartGraph
         wanted ? wanted.check(reply) : reply
       end
 
+      # @return [Hash] the +model:+ and the +options:+, with max_tokens, for the events of SmartGraph.trace
+      def trace_details
+        # request_options are settings of the HTTP request, such as extra headers, which can have a key.
+        { model: @model, options: { max_tokens: @max_tokens, **@options.except(:request_options) } }
+      end
+
       private
 
       def reply_of(response)

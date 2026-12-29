@@ -172,6 +172,69 @@ class TraceTest < Test::Unit::TestCase
     assert_equal([:end, first.id, replies.first], [last.phase, last.id, last.output])
   end
 
+  def test_the_start_of_a_model_tells_which_model_and_its_options_and_the_model_does_not_get_them
+    model = described_model({ model: "gpt-test", options: { temperature: 0 } })
+    agent = SmartGraph.agent(model:, system: "Be brief.")
+
+    _, events = traced { agent.call(messages: question) }
+    start = events.find { |event| event.type == :model }
+
+    assert_equal({ messages: question, tools: [], system: "Be brief.", model: "gpt-test", options: { temperature: 0 } },
+                 start.input)
+    assert_equal([%i[messages tools system]], model.requests.map(&:keys))
+  end
+
+  def test_the_start_of_a_model_of_ask_tells_which_model_also_when_the_call_raises
+    model = ->(**) { raise IOError, "down" }
+    model.define_singleton_method(:trace_details) { { model: "gpt-test", options: {} } }
+    events = []
+
+    assert_raise(IOError) do
+      SmartGraph.trace(events.method(:push)) { SmartGraph.ask(model:, messages: question) }
+    end
+
+    assert_equal([%i[start error], { messages: question, tools: [], system: nil, model: "gpt-test", options: {} }],
+                 [events.map(&:phase), events.first.input])
+  end
+
+  def test_only_the_model_and_the_options_of_the_details_are_in_the_start_event
+    model = described_model({ model: "gpt-test", options: {}, messages: [], api_key: "secret" })
+
+    _, events = traced { SmartGraph.ask(model:, messages: question) }
+
+    assert_equal({ messages: question, tools: [], system: nil, model: "gpt-test", options: {} }, events.first.input)
+  end
+
+  def test_without_a_trace_the_model_is_not_asked_for_its_details
+    asked = 0
+    model = described_model { { model: (asked += 1) } }
+
+    SmartGraph.ask(model:, messages: question)
+    SmartGraph.agent(model:).call(messages: question)
+
+    assert_equal(0, asked)
+  end
+
+  def test_a_model_that_raises_when_asked_for_its_details_is_warned_about_and_the_run_goes_on
+    model = described_model { raise IOError, "not\ntoday" }
+
+    result, events, warnings = traced_with_warnings { SmartGraph.ask(model:, messages: question) }
+
+    assert_equal("Hi", result.text)
+    assert_equal({ messages: question, tools: [], system: nil }, events.first.input)
+    assert_equal("SmartGraph: the trace details of the model failed: IOError: not today\n", warnings)
+  end
+
+  def test_a_model_whose_details_are_no_hash_is_warned_about_and_the_run_goes_on
+    model = described_model(nil)
+
+    result, events, warnings = traced_with_warnings { SmartGraph.ask(model:, messages: question) }
+
+    assert_equal("Hi", result.text)
+    assert_equal({ messages: question, tools: [], system: nil }, events.first.input)
+    assert_match(/\ASmartGraph: the trace details of the model failed: NoMethodError: .+\n\z/, warnings)
+  end
+
   def test_the_usage_of_the_calls_of_an_agent_can_be_summed
     scripted = model_that_calls("greet")
     usage = SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4)
@@ -294,6 +357,12 @@ class TraceTest < Test::Unit::TestCase
     [value, Array.new(queue.size) { queue.pop }]
   end
 
+  def traced_with_warnings(&)
+    result = events = nil
+    warnings = capture_warnings { result, events = traced(&) }
+    [result, events, warnings]
+  end
+
   def graph_names(events)
     events.select { |event| event.type == :graph }.map { |event| [event.phase, event.name] }
   end
@@ -305,6 +374,19 @@ class TraceTest < Test::Unit::TestCase
     $stderr.string
   ensure
     $stderr = stderr
+  end
+
+  # A model that answers, keeps the requests it got, and tells the given details of itself, or what the block does.
+  def described_model(details = nil, &describe)
+    requests = []
+    model = lambda do |**request|
+      requests << request
+      SmartGraph::Reply.new(message: { role: "assistant", content: "Hi" }, text: "Hi", tool_calls: [])
+    end
+    describe ||= -> { details }
+    model.define_singleton_method(:trace_details, &describe)
+    model.define_singleton_method(:requests) { requests }
+    model
   end
 
   # A model that asks once for the tool, then answers.

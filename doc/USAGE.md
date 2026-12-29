@@ -202,6 +202,19 @@ SmartGraph::Graph.new(name: "research") { |g| ... }
 SmartGraph.agent(name: "summarizer", model:)
 ```
 
+When a model starts, the input of its event also has the `model` that is asked and its `options`, which tell what a call
+that fails was for:
+
+```ruby
+model = SmartGraph::Models::OpenAI.new(model: "qwen3", base_url: "http://localhost:11434/v1", temperature: 0)
+hook = ->(event) { p event.input.slice(:model, :options) if event.type == :model && event.phase == :start }
+
+SmartGraph.trace(hook) { SmartGraph.ask(model:, messages: [{ role: "user", content: "Hello" }]) }
+# {model: "qwen3", options: {temperature: 0}}
+```
+
+[Your own model](#your-own-model) can tell them too.
+
 - Parallel nodes call the hook from their own threads, so it has to be safe to use from several.
 - The run waits for the hook, so do slow work, such as sending events over the network, in the background.
 - An error in the hook does not stop the run, it is only printed as a warning.
@@ -536,6 +549,12 @@ llama.cpp too, as [told above](#local-models), and is the simpler choice when yo
 For [structured output](#structured-output), a model also has to take `schema:`, and send it to its provider. It is
 only given when there is one, and the gem checks the reply itself, so the models above work for plain replies as they
 are.
+
+To have the model and its options in a [trace](#tracing), add a method that tells them, without any key:
+
+```ruby
+def trace_details = { model: "qwen3", options: { temperature: 0 } }
+```
 
 The reference has [what a model gets and returns](REFERENCE.md#models), tools included.
 

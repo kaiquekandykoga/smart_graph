@@ -60,6 +60,16 @@ class OpenAITest < Test::Unit::TestCase
     assert_equal([0, 5], body.values_at("temperature", "num_ctx"))
   end
 
+  def test_tells_the_model_and_the_options_without_the_client_and_the_request_options
+    model = openai(temperature: 0, request_options: { extra_headers: { "x-key" => "secret" } })
+
+    assert_equal({ model: "gpt-test", options: { temperature: 0 } }, model.trace_details)
+  end
+
+  def test_tells_no_options_when_there_are_none
+    assert_equal({ model: "gpt-test", options: {} }, openai.trace_details)
+  end
+
   def test_sends_no_tools_and_no_system_prompt_when_there_are_none
     bodies = stub_openai([assistant("Hi"), "stop"])
 
