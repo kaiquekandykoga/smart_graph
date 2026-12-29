@@ -2,8 +2,8 @@
 
 require "test_helper"
 
-# The examples of the README, as they are there, with a model in place of Claude.
-class ReadmeTest < Test::Unit::TestCase
+# The main examples of doc/USAGE.md, with a model in place of Claude.
+class UsageTest < Test::Unit::TestCase
   def test_graph_with_a_loop
     graph = SmartGraph::Graph.new do |g|
       g.node(:draft) { |state| { text: "About #{state[:topic]}", drafts: state.fetch(:drafts, 0) + 1 } }

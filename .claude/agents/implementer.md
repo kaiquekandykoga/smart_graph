@@ -19,7 +19,7 @@ Decide smaller things yourself, and mention them in the report.
 
 ## Finishing
 
-1. Update the YARD comments where the change needs it. If `README.md` needs a change too, say so in the report.
+1. Update the YARD comments where the change needs it. If `README.md` or `doc/` needs a change too, say so in the report.
 2. Run `bundle exec rake`. Tests and lint have to pass.
 3. Read `git diff`, and remove what the plan did not ask for.
 
