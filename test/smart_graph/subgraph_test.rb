@@ -60,6 +60,45 @@ class SubgraphTest < Test::Unit::TestCase
     assert_equal({ list: %w[a b c] }, parent.call(list: ["a"]))
   end
 
+  def appending_from(initial, &block)
+    SmartGraph::Graph.new do |g|
+      g.merge(:list, initial:) { |old, new| old + new }
+      block.call(g)
+    end
+  end
+
+  def test_an_initial_value_that_the_child_never_writes_does_not_go_back
+    child = appending_from(["initial"]) { |g| g.node(:b) { nil } }
+    parent = SmartGraph::Graph.new { |g| g.node :child, child }
+
+    assert_equal({}, parent.call)
+  end
+
+  def test_only_what_the_child_added_goes_back_not_its_initial_value
+    child = appending_from(["initial"]) { |g| g.node(:b) { { list: ["b"] } } }
+    parent = appending { |g| g.node :child, child }
+
+    assert_equal({ list: ["b"] }, parent.call)
+  end
+
+  def test_the_child_sees_the_value_of_the_parent_in_place_of_its_initial_one
+    seen = nil
+    child = appending_from(["child"]) do |g|
+      g.node(:b) { |state| (seen = state[:list]) && { list: ["b"] } }
+    end
+    parent = appending_from(["parent"]) { |g| g.node :child, child }
+
+    assert_equal({ list: %w[parent b] }, parent.call)
+    assert_equal(["parent"], seen)
+  end
+
+  def test_a_key_that_only_the_child_merges_goes_back_with_its_initial_value
+    child = appending_from(["initial"]) { |g| g.node(:b) { { list: ["b"] } } }
+    parent = SmartGraph::Graph.new { |g| g.node :child, child }
+
+    assert_equal({ list: %w[initial b] }, parent.call)
+  end
+
   def failing_three_deep(error)
     grandchild = SmartGraph::Graph.new { |g| g.node(:clone) { raise error } }
     child = SmartGraph::Graph.new { |g| g.node :b, grandchild }

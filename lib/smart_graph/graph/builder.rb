@@ -4,13 +4,18 @@ module SmartGraph
   class Graph
     # What the block of Graph.new gets.
     class Builder
+      # What initial is when it is not given, as nil is a value too.
+      NOT_GIVEN = Object.new.freeze
+      private_constant :NOT_GIVEN
+
       # @api private
-      attr_reader :nodes, :edges, :first, :merges
+      attr_reader :nodes, :edges, :first, :merges, :initials
 
       def initialize
         @nodes = {}
         @edges = {}
         @merges = {}
+        @initials = {}
         @first = nil
       end
 
@@ -52,10 +57,14 @@ module SmartGraph
       # Combines a new value of the key with the one in the state, as the block tells.
       #
       # @param key [Symbol]
-      def merge(key, &block)
+      # @param initial [Object] what the key has when the input does not have it. A copy is kept, frozen
+      # @raise [InvalidGraph] when the merge has no block or is given twice, or when a key with an initial value is
+      #   no Symbol, or the value cannot be copied and frozen
+      def merge(key, initial: NOT_GIVEN, &block)
         invalid("the merge of #{key.inspect} needs a block") unless block
         invalid("the merge of #{key.inspect} is given twice") if @merges.key?(key)
 
+        add_initial(key, initial) unless NOT_GIVEN.equal?(initial)
         @merges[key] = block
       end
 
@@ -65,10 +74,24 @@ module SmartGraph
         invalid("a graph needs a block that adds at least one node") if @nodes.empty?
         check_names("start is", [@first].compact)
         check_edges
-        [@nodes, @edges, @merges, *@edges.values, self].each(&:freeze)
+        [@nodes, @edges, @merges, @initials, *@edges.values, self].each(&:freeze)
       end
 
       private
+
+      # An initial value puts its key in the state, so the key has to be one that a state can have.
+      def add_initial(key, initial)
+        invalid("the key #{key.inspect} has to be a Symbol to have an initial value") unless key.is_a?(Symbol)
+
+        @initials[key] = frozen_copy(key, initial)
+      end
+
+      def frozen_copy(key, initial)
+        Ractor.make_shareable(initial, copy: true)
+      # NoMethodError is what Ruby 4.0 raises for a Thread::Queue.
+      rescue Ractor::Error, TypeError, NoMethodError
+        invalid("the initial value of #{key.inspect} cannot be copied and frozen")
+      end
 
       def check_edges
         @edges.each do |from, to|

@@ -369,6 +369,101 @@ class GraphTest < Test::Unit::TestCase
     end
   end
 
+  def test_a_merge_with_an_initial_value_has_it_from_the_first_node_on
+    seen = []
+    graph = SmartGraph::Graph.new do |g|
+      g.merge(:attempts, initial: [0]) { |old, new| old + new }
+      g.merge(:unwritten, initial: []) { |old, new| old + new }
+      g.node(:try) { |state| (seen << state[:attempts]) && { attempts: [1] } }
+      g.edge(:try) { |state| (seen << state[:unwritten]) && SmartGraph::FINISH }
+    end
+
+    assert_equal({ attempts: [0, 1], unwritten: [] }, graph.call)
+    assert_equal([[0], []], seen)
+  end
+
+  def test_a_value_in_the_input_replaces_the_initial_one
+    graph = SmartGraph::Graph.new do |g|
+      g.merge(:list, initial: ["initial"]) { |old, new| old + new }
+      g.node(:add) { { list: ["added"] } }
+    end
+    input = { list: ["given"] }
+
+    assert_equal({ list: %w[given added] }, graph.call(input))
+    assert_equal({ list: ["given"] }, input)
+  end
+
+  def test_nil_in_the_input_replaces_the_initial_value
+    graph = SmartGraph::Graph.new do |g|
+      g.merge(:n, initial: 1) { |old, new| old + new }
+      g.node(:a) { nil }
+    end
+
+    assert_equal({ n: nil }, graph.call(n: nil))
+  end
+
+  def test_nil_and_false_are_initial_values
+    [nil, false].each do |initial|
+      graph = SmartGraph::Graph.new do |g|
+        g.merge(:seen, initial:) { |old, new| [old, new] }
+        g.node(:a) { |state| { had: state.key?(:seen), seen: 1 } }
+      end
+
+      assert_equal({ seen: [initial, 1], had: true }, graph.call)
+    end
+  end
+
+  def test_a_merge_without_an_initial_value_leaves_the_key_out_until_it_is_written
+    graph = SmartGraph::Graph.new do |g|
+      g.merge(:n) { |old, new| old + new }
+      g.node(:a) { |state| { had: state.key?(:n) } }
+    end
+
+    assert_equal({ had: false }, graph.call)
+  end
+
+  def test_the_graph_keeps_a_frozen_copy_of_the_initial_value
+    initial = [+"a"]
+    graph = SmartGraph::Graph.new do |g|
+      g.merge(:list, initial:) { |old, new| old + new }
+      g.node(:a) { nil }
+    end
+
+    assert_false(initial.frozen?)
+    assert_false(initial.first.frozen?)
+    initial.first << "b"
+    initial << "c"
+    assert_equal({ list: ["a"] }, graph.call)
+  end
+
+  def test_a_node_cannot_change_the_initial_value_in_place
+    [->(list) { list << "b" }, ->(list) { list.first << "b" }].each do |change|
+      graph = SmartGraph::Graph.new do |g|
+        g.merge(:list, initial: [+"a"]) { |old, new| old + new }
+        g.node(:a) { |state| change.call(state[:list]) && nil }
+      end
+
+      error = assert_raise(SmartGraph::NodeError) { graph.call }
+      assert_instance_of(FrozenError, error.cause)
+    end
+  end
+
+  def test_an_initial_value_that_cannot_be_copied_and_frozen_makes_the_graph_invalid
+    [-> {}, Hash.new { 0 }, [1.method(:to_s)], Thread::Queue.new].each do |initial|
+      assert_invalid(/initial value of :attempts cannot be copied and frozen/) do |g|
+        g.node(:a) { nil }
+        g.merge(:attempts, initial:) { |old, _| old }
+      end
+    end
+  end
+
+  def test_a_key_with_an_initial_value_has_to_be_a_symbol
+    assert_invalid(/"n" has to be a Symbol/) do |g|
+      g.node(:a) { nil }
+      g.merge("n", initial: 0) { |old, _| old }
+    end
+  end
+
   def test_the_graph_does_not_change_after_it_is_built
     builder = nil
     graph = SmartGraph::Graph.new do |g|

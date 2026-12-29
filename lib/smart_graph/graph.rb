@@ -13,7 +13,7 @@ module SmartGraph
     # @yieldparam builder [Builder] takes the nodes, the edges, the start and the merges
     # @raise [ArgumentError] when the name is no String, Symbol or nil, or max_steps is not a positive Integer
     # @raise [InvalidGraph] when the graph is not well made
-    def initialize(name: nil, max_steps: 100)
+    def initialize(name: nil, max_steps: 100, &)
       unless max_steps.is_a?(Integer) && max_steps.positive?
         raise ArgumentError, "max_steps has to be a positive Integer, not #{max_steps.inspect}"
       end
@@ -24,13 +24,7 @@ module SmartGraph
 
       @name = name && -name.to_s
       @max_steps = max_steps
-      builder = Builder.new
-      yield builder if block_given?
-      builder.finish
-      @nodes = builder.nodes
-      @edges = builder.edges
-      @merges = builder.merges
-      @start = builder.first || @nodes.keys.first
+      build(&)
       freeze
     end
 
@@ -38,13 +32,24 @@ module SmartGraph
     #
     # @param state [Hash{Symbol => Object}] the input, which is not changed
     # @yieldparam step [Step] what every step did
-    # @return [Hash{Symbol => Object}] the final state, frozen
+    # @return [Hash{Symbol => Object}] the final state, frozen. It has the keys of the initial values of the merges
     # @raise [Error]
     def call(state = {}, &)
       run_graph(state, &)
     end
 
     private
+
+    def build
+      builder = Builder.new
+      yield builder if block_given?
+      builder.finish
+      @nodes = builder.nodes
+      @edges = builder.edges
+      @merges = builder.merges
+      @initials = builder.initials
+      @start = builder.first || @nodes.keys.first
+    end
 
     # What this graph wrote, which is what goes back when it is a node of another graph. A key that both graphs merge
     # goes back as what was added, so that the other graph does not add the input a second time.
@@ -63,7 +68,7 @@ module SmartGraph
     end
 
     def run_graph(state, &)
-      Tracer.span(:graph, @name || self.class.to_s, state) { run.call(state, &) }
+      Tracer.span(:graph, @name || self.class.to_s, state) { run.call(state, @initials, &) }
     end
 
     def run
