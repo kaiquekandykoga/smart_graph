@@ -359,19 +359,21 @@ headers can have a key. So is the client. Any other option is there as it was gi
 | `text` | `String` | The text of the reply, which becomes the `answer` of the agent. |
 | `tool_calls` | `Array<ToolCall>` | The tools to run. Without any, the agent is done. |
 | `data` | | The parsed value of a call with a `schema`. `nil` without one, or when the reply asks for tools. |
-| `usage` | [`Usage`](#smartgraphusagenewinput_tokens-output_tokens), `nil` | The tokens of the call. `nil` when the server does not tell both counts. |
+| `usage` | [`Usage`](#smartgraphusagenewinput_tokens-output_tokens-cache_read_tokens-nil-cache_write_tokens-nil), `nil` | The tokens of the call. `nil` when the server does not tell both counts. |
 | `model` | `String`, `nil` | The model that the response names, which can differ from the one asked for. `nil` when it names none. |
 
 A model of your own can leave out `usage` and `model`.
 
-### `SmartGraph::Usage.new(input_tokens:, output_tokens:)`
+### `SmartGraph::Usage.new(input_tokens:, output_tokens:, cache_read_tokens: nil, cache_write_tokens: nil)`
 
 | Attribute | Type | Description |
 | --- | --- | --- |
 | `input_tokens` | `Integer` | All the tokens that were sent, also those written to a cache or read from it. |
 | `output_tokens` | `Integer` | The tokens that the model wrote. |
+| `cache_read_tokens` | `Integer`, `nil` | The part of `input_tokens` that was read from a cache. `nil` when the server does not tell it. |
+| `cache_write_tokens` | `Integer`, `nil` | The part of `input_tokens` that was written to a cache. `nil` when the server does not tell it. |
 
-Providers have other prices for cached tokens, which this does not tell apart.
+Providers have other prices for cached tokens, so the cost of a call needs these apart from the rest of the input.
 
 ### `SmartGraph::ToolCall.new(id:, name:, input:)`
 
@@ -415,7 +417,8 @@ A [`schema`](#schemas) is sent as the `format` of `output_config`, in place of o
 option, such as `effort`, is kept. The parsed value is the `data` of the reply.
 
 The `input_tokens` of the `usage` are the sum of `input_tokens`, `cache_creation_input_tokens` and
-`cache_read_input_tokens` of the API, which counts them apart.
+`cache_read_input_tokens` of the API, which counts them apart. The last two are also the `cache_write_tokens` and the
+`cache_read_tokens`.
 
 Raises `ArgumentError` for a schema that is not supported, and `InvalidReplyError` when the reply does not match it.
 Raises `IncompleteReplyError` when Claude stops for any reason other than `end_turn`, `stop_sequence` or `tool_use`. The
@@ -453,7 +456,9 @@ text.
 A [`schema`](#schemas) is sent as `response_format`, in place of one in the options. The parsed value is the `data` of
 the reply.
 
-The `usage` has the `prompt_tokens` and the `completion_tokens` of the API.
+The `usage` has the `prompt_tokens` and the `completion_tokens` of the API. The `cache_read_tokens` and the
+`cache_write_tokens` are the `cached_tokens` and the `cache_write_tokens` of its `prompt_tokens_details`, which not all
+servers send.
 
 Raises `ArgumentError` for a schema that is not supported, and `InvalidReplyError` when the reply does not match it.
 Raises `IncompleteReplyError` when the model refuses, or stops for any reason other than `stop` or `tool_calls`. The

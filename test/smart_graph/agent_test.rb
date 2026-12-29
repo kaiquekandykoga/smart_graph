@@ -119,6 +119,12 @@ class AgentTest < Test::Unit::TestCase
     assert_equal({ a: 1 }, SmartGraph::Reply.new(message:, text: "Hi", data: { a: 1 }).data)
   end
 
+  def test_a_usage_has_no_cached_tokens_unless_told
+    usage = SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4)
+
+    assert_equal([nil, nil], [usage.cache_read_tokens, usage.cache_write_tokens])
+  end
+
   def test_a_reply_has_no_usage_and_no_model_unless_told
     message = { role: "assistant", content: "Hi" }
     plain = SmartGraph::Reply.new(message:, text: "Hi")
