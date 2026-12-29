@@ -69,6 +69,58 @@ class TraceTest < Test::Unit::TestCase
     assert_equal(2, Array.new(threads.size) { threads.pop }.uniq.size)
   end
 
+  def test_a_named_graph_has_its_name_in_its_events
+    graph = SmartGraph::Graph.new(name: "research") { |g| g.node(:greet) { nil } }
+
+    _, events = traced { graph.call }
+
+    assert_equal([[:start, "research"], [:end, "research"]], graph_names(events))
+  end
+
+  def test_a_symbol_name_is_a_string_in_the_events
+    graph = SmartGraph::Graph.new(name: :research) { |g| g.node(:greet) { nil } }
+
+    _, events = traced { graph.call }
+
+    assert_equal([[:start, "research"], [:end, "research"]], graph_names(events))
+  end
+
+  def test_named_graphs_in_each_other_keep_their_names_and_the_node_its_own
+    child = SmartGraph::Graph.new(name: "search") { |g| g.node(:find) { nil } }
+    parent = SmartGraph::Graph.new(name: "research") { |g| g.node :look_up, child }
+
+    _, events = traced { parent.call }
+    starts = events.select { |event| event.phase == :start }
+
+    assert_equal(["research", :look_up, "search", :find], starts.map(&:name))
+  end
+
+  def test_a_named_agent_has_its_name_in_its_events
+    agent = SmartGraph.agent(model: model_that_calls("greet"), tools: [tool("greet") { "Hello" }], name: :greeter)
+
+    _, events = traced { agent.call(messages: question) }
+
+    assert_equal([[:start, "greeter"], [:end, "greeter"]], graph_names(events))
+  end
+
+  def test_a_name_has_to_be_a_string_or_a_symbol
+    message = "name has to be a String or a Symbol, not 42"
+
+    assert_equal(message, assert_raise(ArgumentError) { SmartGraph::Graph.new(name: 42) }.message)
+    assert_equal(message, assert_raise(ArgumentError) { SmartGraph.agent(model: ->(**) {}, name: 42) }.message)
+  end
+
+  def test_changing_the_given_name_does_not_change_the_graph
+    name = +"research"
+    graph = SmartGraph::Graph.new(name:) { |g| g.node(:greet) { nil } }
+    name << " changed"
+
+    _, events = traced { graph.call }
+
+    assert_equal([[:start, "research"], [:end, "research"]], graph_names(events))
+    assert_false(name.frozen?)
+  end
+
   def test_trace_needs_a_hook_that_responds_to_call_and_a_block
     assert_equal("the hook has to respond to call: nil",
                  assert_raise(ArgumentError) { SmartGraph.trace(nil) { nil } }.message)
@@ -240,6 +292,10 @@ class TraceTest < Test::Unit::TestCase
     queue = Queue.new
     value = SmartGraph.trace(queue.method(:push), &)
     [value, Array.new(queue.size) { queue.pop }]
+  end
+
+  def graph_names(events)
+    events.select { |event| event.type == :graph }.map { |event| [event.phase, event.name] }
   end
 
   def capture_warnings

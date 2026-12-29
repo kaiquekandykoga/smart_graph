@@ -176,6 +176,13 @@ It reaches the graphs and agents that run inside the block, however deep, but no
 `model.call`. Use [`SmartGraph.ask`](#asking-a-model-once) for that. `event.parent_id` is the `id` of what the event
 happened in, which is what tools such as Langfuse and OpenTelemetry need to build a tree.
 
+Every graph is a `SmartGraph::Graph` in the events, and so is every agent. Give them a name to tell them apart:
+
+```ruby
+SmartGraph::Graph.new(name: "research") { |g| ... }
+SmartGraph.agent(name: "summarizer", model:)
+```
+
 - Parallel nodes call the hook from their own threads, so it has to be safe to use from several.
 - The run waits for the hook, so do slow work, such as sending events over the network, in the background.
 - An error in the hook does not stop the run, it is only printed as a warning.

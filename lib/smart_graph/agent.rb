@@ -8,20 +8,21 @@ module SmartGraph
   # @param model [#call] takes +messages:+, +tools:+ and +system:+, and +schema:+ when there is one, and returns a Reply
   # @param tools [Array<Tool>]
   # @param system [String, nil] the system prompt
-  # @param max_steps [Integer]
+  # @param max_steps [Integer] as in Graph.new, 100 when not given
+  # @param name [String, Symbol, nil] as in Graph.new
   # @param schema [Hash, nil] a JSON schema that the reply has to match. The model then takes +schema:+ too, and the
   #   text of its final reply is checked, whatever the model did
   # @return [Graph] takes +messages+, and adds +answer+, the new messages and, with a schema, +data+
-  # @raise [ArgumentError] when the model does not respond to +call+, two tools have the same name, or the schema is not
-  #   supported
+  # @raise [ArgumentError] when the model does not respond to +call+, two tools have the same name, the schema is not
+  #   supported, or max_steps or the name is not what Graph.new takes
   # @raise [InvalidReplyError] when the graph runs and the reply does not match the schema, as the cause of a NodeError
   # @raise [TypeError] when the graph runs and the model returns no Reply, as the cause of a NodeError
-  def self.agent(model:, tools: [], system: nil, max_steps: 100, schema: nil)
+  def self.agent(model:, tools: [], system: nil, schema: nil, **graph_options)
     check(model, tools)
     wanted = Schema.new(schema) unless schema.nil?
     extra = schema_option(schema)
 
-    Graph.new(max_steps:) do |g|
+    Graph.new(**graph_options) do |g|
       g.merge(:messages) { |old, new| old + new }
 
       g.node(:model) do |state|

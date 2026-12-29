@@ -7,14 +7,22 @@ module SmartGraph
   # Nodes and the edges between them, over a shared state. A graph does not change after it is built, and it responds
   # to +call+ as a node does, so it can be a node of another graph.
   class Graph
+    # @param name [String, Symbol, nil] what the events of SmartGraph.trace call this graph, as a String. Without one
+    #   they call it by its class
     # @param max_steps [Integer] how many steps a run may take
     # @yieldparam builder [Builder] takes the nodes, the edges, the start and the merges
+    # @raise [ArgumentError] when the name is no String, Symbol or nil, or max_steps is not a positive Integer
     # @raise [InvalidGraph] when the graph is not well made
-    def initialize(max_steps: 100)
+    def initialize(name: nil, max_steps: 100)
       unless max_steps.is_a?(Integer) && max_steps.positive?
         raise ArgumentError, "max_steps has to be a positive Integer, not #{max_steps.inspect}"
       end
 
+      unless name.nil? || name.is_a?(String) || name.is_a?(Symbol)
+        raise ArgumentError, "name has to be a String or a Symbol, not #{name.inspect}"
+      end
+
+      @name = name && -name.to_s
       @max_steps = max_steps
       builder = Builder.new
       yield builder if block_given?
@@ -55,7 +63,7 @@ module SmartGraph
     end
 
     def run_graph(state, &)
-      Tracer.span(:graph, self.class.to_s, state) { run.call(state, &) }
+      Tracer.span(:graph, @name || self.class.to_s, state) { run.call(state, &) }
     end
 
     def run
