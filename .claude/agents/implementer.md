@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements a finished plan in this gem. Use it for every change to lib/, test/ or the root tooling (Rakefile, Gemfile, gemspec), after the main agent has made the plan. Give it the whole plan, as it does not see the conversation.
+description: Implements a finished plan in this gem. Use it only for code, meaning changes to lib/ and test/, after the main agent has made the plan. Give it the whole plan, as it does not see the conversation.
 tools: Read, Edit, Write, Bash, Grep, Glob
 model: sonnet
 ---
@@ -19,7 +19,7 @@ Decide smaller things yourself, and mention them in the report.
 
 ## Finishing
 
-1. Update the YARD comments, `CHANGELOG.md` and `README.md` where the change needs it.
+1. Update the YARD comments where the change needs it. If `README.md` needs a change too, say so in the report.
 2. Run `bundle exec rake`. Tests and lint have to pass.
 3. Read `git diff`, and remove what the plan did not ask for.
 
