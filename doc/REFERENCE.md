@@ -23,15 +23,17 @@ see [usage](USAGE.md).
 
 Nodes and the edges between them, over a shared state.
 
-### `Graph.new(max_steps: 100) { |g| ... }`
+### `Graph.new(name: nil, max_steps: 100) { |g| ... }`
 
 Builds a graph. The block gets [the builder](#the-builder).
 
 | Argument | Type | Description |
 | --- | --- | --- |
+| `name:` | `String`, `Symbol`, `nil` | What the events of [`SmartGraph.trace`](#smartgraphtrace) call the graph, in place of its class. |
 | `max_steps:` | `Integer` | How many steps a run may take. |
 
-Raises `InvalidGraph` when the graph is not well made, and `ArgumentError` when `max_steps` is not a positive integer.
+Raises `InvalidGraph` when the graph is not well made, and `ArgumentError` when `max_steps` is not a positive integer, or
+`name` is neither a string nor a symbol.
 
 The graph is frozen once it is built, so one can be shared between threads, as long as its nodes can.
 
@@ -155,7 +157,7 @@ What the hook of [`SmartGraph.trace`](#smartgraphtrace) gets.
 | `id` | `String` | The same in the events of one run of a graph, node, model or tool. 16 hexadecimal digits, as the id of a span in OpenTelemetry. |
 | `parent_id` | `String`, `nil` | The `id` of what it runs in. `nil` for the outermost. |
 | `type` | `Symbol` | `:graph`, `:node`, `:model` or `:tool`. |
-| `name` | `Symbol`, `String` | The name of the node or of the tool. For a graph or a model, the name of its class. |
+| `name` | `Symbol`, `String` | The name of the node or of the tool. For a graph, the `name:` it was given, as a string, or else the name of its class. For a model, the name of its class. |
 | `phase` | `Symbol` | `:start`, `:end` or `:error`. |
 | `time` | `Time` | When it happened. |
 | `input` | | Only in `:start`. |
@@ -180,7 +182,7 @@ The input and the output depend on the type. They are the objects of the run and
 
 ## SmartGraph.agent
 
-### `SmartGraph.agent(model:, tools: [], system: nil, schema: nil, max_steps: 100)`
+### `SmartGraph.agent(model:, tools: [], system: nil, schema: nil, max_steps: 100, name: nil)`
 
 Returns a [`Graph`](#smartgraphgraph) with two nodes, `:model` and `:tools`, that take turns until the model asks for no
 tool.
@@ -192,9 +194,10 @@ tool.
 | `system:` | `String`, `nil` | The system prompt. |
 | `schema:` | `Hash`, `nil` | A [JSON schema](#schemas) that the last reply has to match. |
 | `max_steps:` | `Integer` | How many steps a run may take. A turn that uses tools takes two. |
+| `name:` | `String`, `Symbol`, `nil` | The name of the graph in a trace, as for [`Graph.new`](#smartgraphgraph). |
 
-Raises `ArgumentError` when the model does not respond to `call`, when two tools have the same name, or when the schema
-is not a supported one.
+Raises `ArgumentError` when the model does not respond to `call`, when two tools have the same name, when the schema is
+not a supported one, or when `name` is neither a string nor a symbol.
 
 The state of the graph has these keys:
 
