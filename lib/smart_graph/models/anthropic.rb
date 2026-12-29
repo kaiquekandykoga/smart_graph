@@ -2,12 +2,12 @@
 
 module SmartGraph
   module Models
-    # Claude as the model of an agent, through the official anthropic gem.
-    class Claude
+    # A Claude model as the model of an agent, through the official anthropic gem.
+    class Anthropic
       COMPLETE = %i[end_turn stop_sequence tool_use].freeze
       private_constant :COMPLETE
 
-      # @param client [Anthropic::Client, nil]
+      # @param client [::Anthropic::Client, nil]
       def initialize(model: "claude-opus-5-6", max_tokens: 16_000, client: nil, **options)
         @model = model
         @max_tokens = max_tokens
@@ -38,7 +38,7 @@ module SmartGraph
       rescue LoadError => e
         raise unless e.path == "anthropic"
 
-        raise LoadError, "SmartGraph::Models::Claude needs the anthropic gem: bundle add anthropic"
+        raise LoadError, "SmartGraph::Models::Anthropic needs the anthropic gem: bundle add anthropic"
       end
 
       def request(messages, tools, system)

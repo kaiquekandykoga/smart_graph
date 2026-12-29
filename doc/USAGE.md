@@ -191,7 +191,7 @@ weather = SmartGraph::Tool.new(
 ) { |city:| "Sunny in #{city}" }
 
 agent = SmartGraph.agent(
-  model: SmartGraph::Models::Claude.new,
+  model: SmartGraph::Models::Anthropic.new,
   system: "You are a concise assistant.",
   tools: [weather]
 )
@@ -232,12 +232,12 @@ search = SmartGraph::Tool.new(
 
 ## Choosing a model
 
-### Claude
+### Anthropic
 
-Add the `anthropic` gem, and set `ANTHROPIC_API_KEY`:
+To use Claude, add the `anthropic` gem, and set `ANTHROPIC_API_KEY`:
 
 ```ruby
-SmartGraph::Models::Claude.new(model: "claude-opus-5-6", max_tokens: 16_000, output_config: { effort: "high" })
+SmartGraph::Models::Anthropic.new(model: "claude-opus-5-6", max_tokens: 16_000, output_config: { effort: "high" })
 ```
 
 Other options go to the Messages API as they are.
@@ -269,9 +269,9 @@ SmartGraph::Models::OpenAI.new(model: "qwen3", client:)
 ```
 
 An agent with tools needs a model that was trained to call them, and a server that supports it. Some servers need an
-option for that, as `--jinja` in llama.cpp or `--enable-auto-tool-choice` in vLLM.
+option for that, as `--enable-auto-tool-choice` in vLLM, or `--jinja` in older versions of llama.cpp.
 
-### Any other model
+### Your own model
 
 A model is any object that responds to `call(messages:, tools:, system:)` and returns a `SmartGraph::Reply`. This is all
 it takes to use another provider:
@@ -285,6 +285,80 @@ SmartGraph.agent(model:).call(messages: [{ role: "user", content: "Hello" }])[:a
 # => "Hi"
 ```
 
+A model that supports tools also has to describe them to its provider, and to send back their results. This one talks to
+the server of llama.cpp with nothing but the standard library:
+
+```ruby
+require "json"
+require "net/http"
+
+class LlamaCpp
+  def initialize(base_url:)
+    @uri = URI("#{base_url}/v1/chat/completions")
+  end
+
+  def call(messages:, tools: [], system: nil)
+    messages = messages.flat_map { |message| encode(message) }
+    messages.unshift({ role: "system", content: system }) if system
+    body = { messages: }
+    body[:tools] = tools.map { |tool| definition(tool) } unless tools.empty?
+    choice = post(body)[:choices].first
+    reason = choice[:finish_reason].to_sym
+    raise SmartGraph::IncompleteReplyError, reason unless %i[stop tool_calls].include?(reason)
+
+    reply(choice[:message])
+  end
+
+  private
+
+  def post(body)
+    # A local model can take minutes to answer.
+    options = { use_ssl: @uri.scheme == "https", read_timeout: 600 }
+    response = Net::HTTP.start(@uri.host, @uri.port, **options) do |http|
+      http.post(@uri.path, JSON.generate(body), "content-type" => "application/json")
+    end
+    raise "llama.cpp answered #{response.code}: #{response.body}" unless response.is_a?(Net::HTTPSuccess)
+
+    JSON.parse(response.body, symbolize_names: true)
+  end
+
+  # The server takes one message for each result of the tools.
+  def encode(message)
+    return message unless message[:role] == "tool"
+
+    message[:results].map { |result| { role: "tool", tool_call_id: result[:id], content: result[:content] } }
+  end
+
+  def definition(tool)
+    { type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } }
+  end
+
+  def reply(message)
+    tool_calls = message[:tool_calls].to_a.map do |call|
+      name, arguments = call[:function].values_at(:name, :arguments)
+      SmartGraph::ToolCall.new(id: call[:id], name:, input: input(arguments))
+    end
+    SmartGraph::Reply.new(message:, text: message[:content].to_s, tool_calls:)
+  end
+
+  # Arguments that are not JSON stay a String, so the agent tells the model.
+  def input(arguments)
+    arguments.empty? ? {} : JSON.parse(arguments)
+  rescue JSON::ParserError
+    arguments
+  end
+end
+```
+
+It is used as any other:
+
+```ruby
+SmartGraph.agent(model: LlamaCpp.new(base_url: "http://localhost:8080"), tools: [weather])
+```
+
+Give it the address that your server listens on. It is an example to start from: `SmartGraph::Models::OpenAI` works with
+llama.cpp too, as [told above](#local-models), and is the simpler choice when you can add the `openai` gem.
+
 The reference has [what a model gets and returns](REFERENCE.md#models), tools included.
 
 A conversation is kept in the form of its provider, so continue it with the same kind of model.
@@ -294,7 +368,7 @@ A conversation is kept in the form of its provider, so continue it with the same
 An agent works on `messages`, and a graph usually has other keys. A block connects them:
 
 ```ruby
-writer = SmartGraph.agent(model: SmartGraph::Models::Claude.new, system: "Write one short paragraph.")
+writer = SmartGraph.agent(model: SmartGraph::Models::Anthropic.new, system: "Write one short paragraph.")
 
 graph = SmartGraph::Graph.new do |g|
   g.node(:write) do |state|

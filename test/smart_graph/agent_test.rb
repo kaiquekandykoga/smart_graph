@@ -26,6 +26,22 @@ class AgentTest < Test::Unit::TestCase
     assert_equal([[[user("Hello")], [], "Be brief."]], seen)
   end
 
+  def test_a_model_that_does_not_respond_to_call_is_refused_at_once
+    error = assert_raise(ArgumentError) { SmartGraph.agent(model: SmartGraph::Models::Anthropic) }
+
+    assert_equal("the model has to respond to call: SmartGraph::Models::Anthropic", error.message)
+  end
+
+  def test_a_model_has_to_return_a_reply
+    agent = SmartGraph.agent(model: ->(**) { "Hi" })
+
+    error = assert_raise(SmartGraph::NodeError) { agent.call(messages: [user("Hello")]) }
+
+    assert_equal(:model, error.node)
+    assert_equal(TypeError, error.cause.class)
+    assert_equal("the model has to return a SmartGraph::Reply, not a String", error.cause.message)
+  end
+
   def user(content) = { role: "user", content: }
 
   def reply(text, *tool_calls)

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "smart_graph/models/claude"
+require_relative "smart_graph/models/anthropic"
 require_relative "smart_graph/models/openai"
 require_relative "smart_graph/errors"
 require_relative "smart_graph/graph"

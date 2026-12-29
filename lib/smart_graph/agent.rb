@@ -10,15 +10,16 @@ module SmartGraph
   # @param system [String, nil] the system prompt
   # @param max_steps [Integer]
   # @return [Graph] takes +messages+, and adds +answer+ and the new messages
+  # @raise [ArgumentError] when the model does not respond to +call+, or two tools have the same name
+  # @raise [TypeError] when the graph runs and the model returns no Reply, as the cause of a NodeError
   def self.agent(model:, tools: [], system: nil, max_steps: 100)
-    duplicate, = tools.map(&:name).tally.find { |_, count| count > 1 }
-    raise ArgumentError, "two tools are named #{duplicate}" if duplicate
+    check(model, tools)
 
     Graph.new(max_steps:) do |g|
       g.merge(:messages) { |old, new| old + new }
 
       g.node(:model) do |state|
-        reply = model.call(messages: state[:messages], tools:, system:)
+        reply = ask(model, messages: state[:messages], tools:, system:)
         { messages: [reply.message], answer: reply.text, tool_calls: reply.tool_calls }
       end
 
@@ -31,6 +32,22 @@ module SmartGraph
       g.edge :tools, :model
     end
   end
+
+  def self.check(model, tools)
+    raise ArgumentError, "the model has to respond to call: #{model.inspect}" unless model.respond_to?(:call)
+
+    duplicate, = tools.map(&:name).tally.find { |_, count| count > 1 }
+    raise ArgumentError, "two tools are named #{duplicate}" if duplicate
+  end
+  private_class_method :check
+
+  def self.ask(model, **)
+    reply = model.call(**)
+    return reply if reply.is_a?(Reply)
+
+    raise TypeError, "the model has to return a SmartGraph::Reply, not a #{reply.class}"
+  end
+  private_class_method :ask
 
   def self.tool_result(tools, call)
     tool = tools.find { |candidate| candidate.name == call.name }

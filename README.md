@@ -26,7 +26,7 @@ weather = SmartGraph::Tool.new(
   parameters: { city: { type: "string", description: "The city, as in Tokyo" } }
 ) { |city:| "Sunny in #{city}" }
 
-agent = SmartGraph.agent(model: SmartGraph::Models::Claude.new, tools: [weather])
+agent = SmartGraph.agent(model: SmartGraph::Models::Anthropic.new, tools: [weather])
 
 agent.call(messages: [{ role: "user", content: "How is the weather in Tokyo?" }])[:answer]
 ```
@@ -36,6 +36,8 @@ To use a local model instead, as one that Ollama serves:
 ```ruby
 model = SmartGraph::Models::OpenAI.new(model: "qwen3", base_url: "http://localhost:11434/v1")
 ```
+
+For anything else, [write your own model](doc/USAGE.md#your-own-model): any object with a `call` method can be one.
 
 ## Documentation
 
