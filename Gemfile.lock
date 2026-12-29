@@ -26,6 +26,9 @@ GEM
     language_server-protocol (3.17.0.6)
     lint_roller (1.1.0)
     logger (1.7.0)
+    openai (1.21.0)
+      connection_pool (>= 2.2.3, != 3.0.2, != 3.0.1, != 3.0.0)
+      logger
     opentelemetry-api (1.12.0)
       logger
     parallel (2.3.1)
@@ -77,6 +80,7 @@ PLATFORMS
 
 DEPENDENCIES
   anthropic
+  openai
   rake
   rubocop
   smart_graph!
@@ -97,6 +101,7 @@ CHECKSUMS
   language_server-protocol (3.17.0.6) sha256=5ef2c0c138f8267e1bc631d3328347d354f96724b0af22f2c79516120443b7f0
   lint_roller (1.1.0) sha256=2c0c845b632a7d172cb849cc90c1bce937a28c5c8ccccb50dfd46a485003cc87
   logger (1.7.0) sha256=196edec7cc44b66cfb40f9755ce11b392f21f7967696af15d274dde7edff0203
+  openai (1.21.0) sha256=c189bb4949c1121635df86882ba5ea882a818e9d460758011bacdab0bf9887f6
   opentelemetry-api (1.12.0) sha256=44f8cffd8a1020105c1bcccd58ad2cbb02c88a9c233b8a52df158d7ae612a071
   parallel (2.3.1) sha256=3cec4d2f5dadff562e50599f1f36cab8742e14c346bfc6404fbf645369532bca
   parser (3.3.14.0) sha256=62f8f76af7b919425ee2d811880e9dcb8011ab40bfd59970dfb583141697e58f

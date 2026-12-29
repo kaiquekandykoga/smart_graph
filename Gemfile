@@ -6,6 +6,7 @@ gemspec
 
 group :development do
   gem "anthropic", require: false
+  gem "openai", require: false
   gem "rake"
   gem "rubocop", require: false
   gem "test-unit"

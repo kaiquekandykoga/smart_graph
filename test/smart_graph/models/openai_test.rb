@@ -1,0 +1,220 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "openai"
+
+class OpenAITest < Test::Unit::TestCase
+  include WithoutGems
+
+  URL = "https://api.openai.com/v1/chat/completions"
+
+  def openai(model: "gpt-test", **)
+    SmartGraph::Models::OpenAI.new(model:, client: OpenAI::Client.new(api_key: "test", max_retries: 0), **)
+  end
+
+  # Answers every request with the next of the replies, and keeps the bodies that were sent.
+  def stub_openai(*replies, url: URL)
+    bodies = []
+    stub_request(:post, url).to_return do |request|
+      bodies << JSON.parse(request.body)
+      message, finish_reason = replies.shift
+      completion = { id: "chatcmpl_1", object: "chat.completion", created: 0, model: "gpt-test",
+                     choices: [{ index: 0, message:, finish_reason: }] }
+      { status: 200, headers: { "content-type" => "application/json" }, body: JSON.generate(completion) }
+    end
+    bodies
+  end
+
+  def assistant(content, **) = { role: "assistant", content:, ** }
+
+  def hello = [{ role: "user", content: "Hello" }]
+
+  def test_sends_the_model_and_the_messages_and_returns_a_reply
+    bodies = stub_openai([assistant("Hi"), "stop"], [assistant(nil), "stop"])
+
+    reply = openai.call(messages: hello)
+
+    assert_equal([{ "model" => "gpt-test", "messages" => [{ "role" => "user", "content" => "Hello" }] }], bodies)
+    assert_equal("Hi", reply.text)
+    assert_equal([], reply.tool_calls)
+    assert_equal("Hi", reply.message[:content])
+    assert_equal("", openai.call(messages: hello).text)
+  end
+
+  def weather = SmartGraph::Tool.new("w", description: "Weather", parameters: { city: { type: "string" } }) { nil }
+
+  def test_sends_the_system_prompt_the_tools_and_other_options
+    bodies = stub_openai([assistant("Hi"), "stop"])
+
+    openai(temperature: 0, num_ctx: 5).call(messages: hello, tools: [weather], system: "Be brief.")
+
+    body = bodies.first
+    assert_equal([{ "role" => "system", "content" => "Be brief." }, { "role" => "user", "content" => "Hello" }],
+                 body["messages"])
+    schema = { "type" => "object", "properties" => { "city" => { "type" => "string" } }, "required" => ["city"],
+               "additionalProperties" => false }
+    function = { "name" => "w", "description" => "Weather", "parameters" => schema }
+    assert_equal([{ "type" => "function", "function" => function }], body["tools"])
+    assert_equal([0, 5], body.values_at("temperature", "num_ctx"))
+  end
+
+  def test_sends_no_tools_and_no_system_prompt_when_there_are_none
+    bodies = stub_openai([assistant("Hi"), "stop"])
+
+    openai.call(messages: hello, tools: [], system: nil)
+
+    assert_equal(%w[messages model], bodies.first.keys.sort)
+  end
+
+  def tool_call(id, name, arguments) = { id:, type: "function", function: { name:, arguments: } }
+
+  def test_returns_the_tool_calls_of_the_reply
+    calls = [tool_call("call_1", "w", '{"city":"Tokyo"}'), tool_call("call_2", "now", "")]
+    stub_openai([assistant(nil, tool_calls: calls), "tool_calls"])
+
+    reply = openai.call(messages: hello)
+
+    assert_equal([SmartGraph::ToolCall.new(id: "call_1", name: "w", input: { "city" => "Tokyo" }),
+                  SmartGraph::ToolCall.new(id: "call_2", name: "now", input: {})], reply.tool_calls)
+    assert_equal("", reply.text)
+  end
+
+  def test_returns_the_tool_calls_of_a_reply_that_says_it_stopped
+    stub_openai([assistant(nil, tool_calls: [tool_call("call_1", "w", "{}")]), "stop"])
+
+    assert_equal(["call_1"], openai.call(messages: hello).tool_calls.map(&:id))
+  end
+
+  def test_an_agent_sends_back_what_it_received_and_the_results_of_the_tools
+    first = assistant("Let me see.", reasoning_content: "Look it up.",
+                                     tool_calls: [tool_call("call_1", "w", '{"city":"Tokyo"}'),
+                                                  tool_call("call_2", "nope", "{}")])
+    bodies = stub_openai([first, "tool_calls"], [assistant("Sunny."), "stop"])
+    tool = SmartGraph::Tool.new("w", description: "Weather", parameters: { city: {} }) { |city:| "Sunny in #{city}" }
+    agent = SmartGraph.agent(model: openai, tools: [tool])
+
+    result = agent.call(messages: hello)
+
+    assert_equal([{ "role" => "user", "content" => "Hello" },
+                  JSON.parse(JSON.generate(first)),
+                  { "role" => "tool", "tool_call_id" => "call_1", "content" => "Sunny in Tokyo" },
+                  { "role" => "tool", "tool_call_id" => "call_2", "content" => "Unknown tool: nope" }],
+                 bodies.last["messages"])
+    assert_equal("Sunny.", result[:answer])
+  end
+
+  class City < OpenAI::BaseModel
+    required :name, String
+  end
+
+  def test_the_message_of_a_reply_has_only_what_the_api_takes_back
+    stub_openai([assistant('{"name":"Tokyo"}'), "stop"])
+
+    reply = openai(response_format: City).call(messages: hello)
+
+    assert_equal({ role: "assistant", content: '{"name":"Tokyo"}' }, reply.message)
+  end
+
+  def incomplete_reason = assert_raise(SmartGraph::IncompleteReplyError) { openai.call(messages: hello) }.reason
+
+  def test_a_reply_that_is_not_complete_raises
+    stub_openai([assistant("I ca"), "length"], [assistant(nil), "content_filter"])
+
+    assert_equal(:length, incomplete_reason)
+    assert_equal(:content_filter, incomplete_reason)
+  end
+
+  def test_a_refusal_raises
+    stub_openai([assistant(nil, refusal: "I cannot help with that."), "stop"],
+                [assistant("Hi", refusal: nil), "stop"], [assistant("Hi", refusal: ""), "stop"])
+
+    assert_equal(:refusal, incomplete_reason)
+    assert_equal("Hi", openai.call(messages: hello).text)
+    assert_equal("Hi", openai.call(messages: hello).text)
+  end
+
+  def test_arguments_that_are_not_a_json_object_stay_a_string
+    calls = [tool_call("call_1", "w", '{"city":'), tool_call("call_2", "w", '["Tokyo"]')]
+    stub_openai([assistant(nil, tool_calls: calls), "tool_calls"])
+
+    assert_equal(['{"city":', '["Tokyo"]'], openai.call(messages: hello).tool_calls.map(&:input))
+  end
+
+  def test_an_agent_tells_the_model_that_the_arguments_are_not_a_json_object
+    first = assistant(nil, tool_calls: [tool_call("call_1", "w", '{"city":')])
+    bodies = stub_openai([first, "tool_calls"], [assistant("Sorry."), "stop"])
+    agent = SmartGraph.agent(model: openai, tools: [weather])
+
+    result = agent.call(messages: hello)
+
+    content = 'ArgumentError: the arguments are not a JSON object: "{\"city\":"'
+    assert_equal({ "role" => "tool", "tool_call_id" => "call_1", "content" => content }, bodies.last["messages"].last)
+    assert_equal("Sorry.", result[:answer])
+  end
+
+  # Sets the variables of the environment while the block runs, a nil one is unset.
+  def with_env(variables)
+    before = variables.to_h { |name, _| [name, ENV.fetch(name, nil)] }
+    ENV.update(variables)
+    yield
+  ensure
+    ENV.update(before)
+  end
+
+  def test_makes_a_client_from_the_environment
+    stub_openai([assistant("Hi"), "stop"])
+
+    with_env("OPENAI_API_KEY" => "from-env", "OPENAI_BASE_URL" => nil) do
+      SmartGraph::Models::OpenAI.new(model: "gpt-test").call(messages: hello)
+    end
+
+    assert_requested(:post, URL) { |request| request.headers["Authorization"] == "Bearer from-env" }
+  end
+
+  LOCAL = "http://localhost:11434/v1"
+
+  def test_a_base_url_needs_no_key
+    stub_openai([assistant("Hi"), "stop"], url: "#{LOCAL}/chat/completions")
+
+    with_env("OPENAI_API_KEY" => nil, "OPENAI_ADMIN_KEY" => nil) do
+      assert_equal("Hi", SmartGraph::Models::OpenAI.new(model: "llama", base_url: LOCAL).call(messages: hello).text)
+    end
+  end
+
+  def test_a_base_url_is_not_sent_the_credentials_of_the_environment
+    stub_openai([assistant("Hi"), "stop"], url: "#{LOCAL}/chat/completions")
+    secrets = { "OPENAI_API_KEY" => "secret-key", "OPENAI_ORG_ID" => "secret-org",
+                "OPENAI_PROJECT_ID" => "secret-project" }
+
+    with_env(secrets) { SmartGraph::Models::OpenAI.new(model: "llama", base_url: LOCAL).call(messages: hello) }
+
+    assert_requested(:post, "#{LOCAL}/chat/completions") do |request|
+      secrets.values.none? { |secret| request.headers.values.any? { |value| value.include?(secret) } }
+    end
+  end
+
+  def test_takes_a_client_or_a_base_url_but_not_both
+    client = OpenAI::Client.new(api_key: "test")
+
+    error = assert_raise(ArgumentError) { SmartGraph::Models::OpenAI.new(model: "llama", base_url: LOCAL, client:) }
+
+    assert_match("either client or base_url", error.message)
+  end
+
+  def test_tells_how_to_add_the_openai_gem_when_it_is_missing
+    output = without_gems(<<~RUBY)
+      require "smart_graph"
+      begin
+        SmartGraph::Models::OpenAI.new(model: "gpt-test")
+      rescue LoadError => error
+        print error.message
+      end
+    RUBY
+
+    assert_match("SmartGraph::Models::OpenAI needs the openai gem: bundle add openai", output)
+  end
+
+  def test_requiring_the_library_does_not_load_the_openai_gem
+    assert_equal("nil", without_gems('require "smart_graph"; print defined?(::OpenAI).inspect'))
+  end
+end

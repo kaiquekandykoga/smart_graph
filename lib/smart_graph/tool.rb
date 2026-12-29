@@ -21,7 +21,10 @@ module SmartGraph
     end
 
     # @param input [Hash] the arguments, with String or Symbol keys
+    # @raise [ArgumentError] if the input is not a Hash, as when a model writes arguments that are not a JSON object
     def call(input = {})
+      raise ArgumentError, "the arguments are not a JSON object: #{input.inspect}" unless input.is_a?(Hash)
+
       @block.call(**input.transform_keys(&:to_sym))
     end
   end

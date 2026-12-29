@@ -10,7 +10,8 @@ see [usage](USAGE.md).
 - [SmartGraph.agent](#smartgraphagent)
 - [SmartGraph::Tool](#smartgraphtool)
 - [Models](#models)
-- [SmartGraph::Claude](#smartgraphclaude)
+- [SmartGraph::Models::Claude](#smartgraphmodelsclaude)
+- [SmartGraph::Models::OpenAI](#smartgraphmodelsopenai)
 - [Errors](#errors)
 - [Constants](#constants)
 
@@ -119,7 +120,7 @@ tool.
 
 | Argument | Type | Description |
 | --- | --- | --- |
-| `model:` | `#call` | A [model](#models), such as `SmartGraph::Claude.new`. |
+| `model:` | `#call` | A [model](#models), such as `SmartGraph::Models::Claude.new`. |
 | `tools:` | `Array<Tool>` | The tools the model may ask for. |
 | `system:` | `String`, `nil` | The system prompt. |
 | `max_steps:` | `Integer` | How many steps a run may take. A turn that uses tools takes two. |
@@ -159,7 +160,8 @@ that is missing or unknown, but types and values are up to the block.
 
 ### `tool.call(input = {})`
 
-Runs the block with `input`, a hash with string or symbol keys, and returns its result.
+Runs the block with `input`, a hash with string or symbol keys, and returns its result. Raises `ArgumentError` when
+`input` is not a hash.
 
 ### `tool.name`, `tool.description`, `tool.input_schema`
 
@@ -200,9 +202,9 @@ this message into what its provider takes.
 | --- | --- | --- |
 | `id` | `String` | Links the call to its result. |
 | `name` | `String` | The name of the tool. |
-| `input` | `Hash` | The arguments, with string or symbol keys. |
+| `input` | `Hash` | The arguments, with string or symbol keys. When the model wrote something that is not a JSON object, a model can give that text, and the agent tells the model about it. |
 
-## SmartGraph::Claude
+## SmartGraph::Models::Claude
 
 Claude as a [model](#models), through the official `anthropic` gem. The gem is loaded when it is first needed, so apps
 that do not use Claude do not have to install it.
@@ -225,7 +227,7 @@ Raises `LoadError` when there is no `client` and the `anthropic` gem is not inst
 Sends the conversation and returns a `Reply`. An agent does this for you, but it also works alone:
 
 ```ruby
-SmartGraph::Claude.new.call(messages: [{ role: "user", content: "Hello" }]).text
+SmartGraph::Models::Claude.new.call(messages: [{ role: "user", content: "Hello" }]).text
 ```
 
 Messages go to the API as they are, except for the results of tools, so `content` can be anything that the API takes,
@@ -233,6 +235,38 @@ such as an array with images.
 
 Raises `IncompleteReplyError` when Claude stops for any reason other than `end_turn`, `stop_sequence` or `tool_use`. The
 errors of the `anthropic` gem pass through.
+
+## SmartGraph::Models::OpenAI
+
+OpenAI, or any server with the same Chat Completions API, as a [model](#models), through the official `openai` gem. That
+includes the servers of local models, such as Ollama, LM Studio, vLLM and llama.cpp. The gem is loaded when it is first
+needed.
+
+### `OpenAI.new(model:, base_url: nil, client: nil, **options)`
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `model:` | `String` | The id of the model, as the server names it. |
+| `base_url:` | `String`, `nil` | The address of another server, usually ending in `/v1`. |
+| `client:` | `OpenAI::Client`, `nil` | Your own client, as for a server that needs a key. By default, one that reads `OPENAI_API_KEY`. |
+| `**options` | | Sent to the API as they are, in every call, also the ones that only your server knows. |
+
+With `base_url`, the key, the organization and the project of OpenAI in the environment are not sent. The headers in
+`OPENAI_CUSTOM_HEADERS` are, as the gem adds them to every request.
+
+An option replaces what `call` would send under the same name, as `tools`, which would hide the tools of the agent.
+
+Raises `ArgumentError` with both `base_url` and `client`, and `LoadError` when there is no `client` and the `openai` gem
+is not installed.
+
+### `openai.call(messages:, tools: [], system: nil)`
+
+Sends the conversation and returns a `Reply`. The system prompt goes as the first message, and other messages as they
+are, except for the results of tools. The API has no mark for a result that is an error, so the model only sees its
+text.
+
+Raises `IncompleteReplyError` when the model refuses, or stops for any reason other than `stop` or `tool_calls`. The
+errors of the `openai` gem pass through.
 
 ## Errors
 
@@ -245,9 +279,10 @@ All are a `SmartGraph::Error`, which is a `StandardError`.
 | `ConflictError` | Two nodes of one step wrote a key that has no `merge`. |
 | `NodeError` | A node, or its router, raised an error. |
 | `StepLimitError` | The graph is still running after `max_steps` steps. |
-| `IncompleteReplyError` | The reply of Claude is not complete, as when it refused or reached `max_tokens`. |
+| `IncompleteReplyError` | The reply of the model is not complete, as when it refused or reached the limit of tokens. |
 
-Wrong arguments to `Graph.new`, `Tool.new` and `SmartGraph.agent` raise Ruby's `ArgumentError`, as told above.
+Wrong arguments to `Graph.new`, `Tool.new`, `Models::OpenAI.new` and `SmartGraph.agent` raise Ruby's
+`ArgumentError`, as told above.
 
 ### `NodeError`
 
@@ -261,7 +296,7 @@ Errors that are not a `StandardError`, such as `Interrupt`, are not wrapped.
 
 ### `IncompleteReplyError`
 
-- `reason`: why the model stopped, as a symbol, such as `:max_tokens` or `:refusal`.
+- `reason`: why the model stopped, as a symbol, such as `:refusal`, `:max_tokens` in Claude, or `:length` in OpenAI.
 
 ## Constants
 
