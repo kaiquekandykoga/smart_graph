@@ -3,9 +3,9 @@
 require "securerandom"
 
 module SmartGraph
-  # Sends +hook.call(event)+ for the start, and the end or error, of every graph, node, model and tool that runs inside
-  # the block. A trace inside another takes its place until its block is done. A StandardError of the hook is printed
-  # with +warn+, and the run goes on.
+  # Sends +hook.call(event)+ for the start, and the end or error, of every graph and node that runs inside the block,
+  # of every model call of an agent or of SmartGraph.ask, and of every tool that an agent runs. A trace inside another
+  # takes its place until its block is done. A StandardError of the hook is printed with +warn+, and the run goes on.
   #
   # @param hook [#call] takes an Event, from several threads when nodes run in parallel
   # @return [Object] the value of the block

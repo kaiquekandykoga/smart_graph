@@ -12,6 +12,7 @@ error, see the [reference](REFERENCE.md).
 - [Handling errors](#handling-errors)
 - [Agents](#agents)
 - [Structured output](#structured-output)
+- [Asking a model once](#asking-a-model-once)
 - [Choosing a model](#choosing-a-model)
 - [Agents inside graphs](#agents-inside-graphs)
 - [Testing](#testing)
@@ -171,8 +172,9 @@ SmartGraph.trace(Timer.new) { research_graph.call(topic: "Ruby") }
 # graph SmartGraph::Graph: end after 0.001s
 ```
 
-It reaches everything that runs inside the block, such as inner graphs and agents. `event.parent_id` is the `id` of what
-the event happened in, which is what tools such as Langfuse and OpenTelemetry need to build a tree.
+It reaches the graphs and agents that run inside the block, however deep, but not a model that your code calls with
+`model.call`. Use [`SmartGraph.ask`](#asking-a-model-once) for that. `event.parent_id` is the `id` of what the event
+happened in, which is what tools such as Langfuse and OpenTelemetry need to build a tree.
 
 - Parallel nodes call the hook from their own threads, so it has to be safe to use from several.
 - The run waits for the hook, so do slow work, such as sending events over the network, in the background.
@@ -184,7 +186,7 @@ The reference has [all that an event tells](REFERENCE.md#smartgraphevent).
 ### Counting tokens
 
 When a model ends, its event has the reply, which tells the tokens that it used and the model that answered. This adds
-them up for every [agent](#agents) that runs in the block:
+them up for every [agent](#agents) and [`SmartGraph.ask`](#asking-a-model-once) that runs in the block:
 
 ```ruby
 class TokenCounter
@@ -348,7 +350,33 @@ end
   [what is supported](REFERENCE.md#schemas).
 - The agent can have tools too. Only its last reply has to match.
 
-A model also takes a schema in a call of its own, with no agent: `model.call(messages:, schema: person).data`.
+## Asking a model once
+
+A node that needs one reply, and no tools to run, does not need an agent. `SmartGraph.ask` calls the model once and
+returns its reply:
+
+```ruby
+model = SmartGraph::Models::Anthropic.new
+label = {
+  type: "object",
+  properties: { label: { type: "string", enum: %w[bug question] } },
+  required: %w[label],
+  additionalProperties: false
+}
+
+graph = SmartGraph::Graph.new do |g|
+  g.node(:classify) do |state|
+    reply = SmartGraph.ask(model:, messages: [{ role: "user", content: state[:text] }], schema: label)
+    reply.data # => { label: "bug" }
+  end
+end
+
+graph.call(text: "It crashes when I save.")[:label] # => "bug"
+```
+
+Without a schema, use `reply.text`. It takes `system:` too, and works with [your own model](#your-own-model).
+
+`model.call` gives a reply as well, but it is not in the [trace](#tracing), and neither are its tokens.
 
 ## Choosing a model
 
@@ -479,8 +507,9 @@ SmartGraph.agent(model: LlamaCpp.new(base_url: "http://localhost:8080"), tools: 
 Give it the address that your server listens on. It is an example to start from: `SmartGraph::Models::OpenAI` works with
 llama.cpp too, as [told above](#local-models), and is the simpler choice when you can add the `openai` gem.
 
-For [structured output](#structured-output), a model also has to take `schema:`, and send it to its provider. The agent
-gives it only when it has one, and checks the reply itself, so the models above work for plain replies as they are.
+For [structured output](#structured-output), a model also has to take `schema:`, and send it to its provider. It is
+only given when there is one, and the gem checks the reply itself, so the models above work for plain replies as they
+are.
 
 The reference has [what a model gets and returns](REFERENCE.md#models), tools included.
 

@@ -19,14 +19,13 @@ module SmartGraph
   def self.agent(model:, tools: [], system: nil, max_steps: 100, schema: nil)
     check(model, tools)
     wanted = Schema.new(schema) unless schema.nil?
-    # A model that knows nothing of schemas still takes the plain replies.
-    extra = wanted ? { schema: } : {}
+    extra = schema_option(schema)
 
     Graph.new(max_steps:) do |g|
       g.merge(:messages) { |old, new| old + new }
 
       g.node(:model) do |state|
-        reply = ask(model, wanted, messages: state[:messages], tools:, system:, **extra)
+        reply = call_model(model, wanted, messages: state[:messages], tools:, system:, **extra)
         update_of(reply, wanted)
       end
 
@@ -40,6 +39,26 @@ module SmartGraph
     end
   end
 
+  # Calls a model once, as an agent does in each of its turns. Inside SmartGraph.trace it is a +:model+ event, which a
+  # direct +model.call+ is not. The tools that the reply asks for are not run.
+  #
+  # @param model [#call] takes +messages:+, +tools:+ and +system:+, and +schema:+ when there is one, and returns a Reply
+  # @param messages [Array<Hash>] the conversation
+  # @param tools [Array<Tool>]
+  # @param system [String, nil] the system prompt
+  # @param schema [Hash, nil] a JSON schema that the reply has to match. The model then takes +schema:+ too, and the
+  #   text of a reply that asks for no tool is checked, whatever the model did
+  # @return [Reply] with +data+, when there is a schema and the reply asks for no tool
+  # @raise [ArgumentError] when the model does not respond to +call+, two tools have the same name, or the schema is not
+  #   supported
+  # @raise [InvalidReplyError] when the reply does not match the schema
+  # @raise [TypeError] when the model returns no Reply
+  def self.ask(model:, messages:, tools: [], system: nil, schema: nil)
+    check(model, tools)
+    wanted = Schema.new(schema) unless schema.nil?
+    call_model(model, wanted, messages:, tools:, system:, **schema_option(schema))
+  end
+
   def self.check(model, tools)
     raise ArgumentError, "the model has to respond to call: #{model.inspect}" unless model.respond_to?(:call)
 
@@ -48,7 +67,11 @@ module SmartGraph
   end
   private_class_method :check
 
-  def self.ask(model, wanted, **request)
+  # A model that knows nothing of schemas still takes the plain replies.
+  def self.schema_option(schema) = schema.nil? ? {} : { schema: }
+  private_class_method :schema_option
+
+  def self.call_model(model, wanted, **request)
     Tracer.span(:model, model.class.to_s, request) do
       reply = model.call(**request)
       raise TypeError, "the model has to return a SmartGraph::Reply, not a #{reply.class}" unless reply.is_a?(Reply)
@@ -56,7 +79,7 @@ module SmartGraph
       wanted ? wanted.check(reply) : reply
     end
   end
-  private_class_method :ask
+  private_class_method :call_model
 
   # What the model node writes, which has data only with a schema.
   def self.update_of(reply, wanted)
