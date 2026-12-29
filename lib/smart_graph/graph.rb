@@ -33,7 +33,7 @@ module SmartGraph
     # @return [Hash{Symbol => Object}] the final state, frozen
     # @raise [Error]
     def call(state = {}, &)
-      run.call(state, &)
+      run_graph(state, &)
     end
 
     private
@@ -45,13 +45,17 @@ module SmartGraph
     def update_for(state, merged_outside)
       written = {}
       added = {}
-      result = run.call(state) do |step|
+      result = run_graph(state) do |step|
         step.updates.each_value do |update|
           written.merge!(update)
           added.merge!(update.slice(*@merges.keys)) { |key, old, new| @merges[key].call(old, new) }
         end
       end
       result.slice(*written.keys).merge(added.slice(*merged_outside))
+    end
+
+    def run_graph(state, &)
+      Tracer.span(:graph, self.class.to_s, state) { run.call(state, &) }
     end
 
     def run

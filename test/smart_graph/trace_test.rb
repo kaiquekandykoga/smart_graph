@@ -1,0 +1,275 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class TraceTest < Test::Unit::TestCase
+  def test_the_start_and_the_end_of_a_graph
+    graph = SmartGraph::Graph.new { |g| g.node(:greet) { { text: "Hi" } } }
+    before = Time.now
+    value, events = traced { graph.call(name: "Ada") }
+    first, last = events.select { |event| event.type == :graph }
+
+    assert_equal({ name: "Ada", text: "Hi" }, value)
+    assert_equal([:start, "SmartGraph::Graph", nil, { name: "Ada" }, nil, nil],
+                 [first.phase, first.name, first.parent_id, first.input, first.output, first.error])
+    assert_equal([:end, "SmartGraph::Graph", nil, nil, value, nil],
+                 [last.phase, last.name, last.parent_id, last.input, last.output, last.error])
+    assert_match(/\A\h{16}\z/, first.id)
+    assert_equal(first.id, last.id)
+    assert(first.time.between?(before, last.time))
+    assert(last.time.between?(first.time, Time.now))
+  end
+
+  def test_nodes_are_inside_their_graph
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:greet) { { text: "Hi" } }
+      g.node(:rest) { nil }
+      g.edge :greet, :rest
+    end
+
+    _, events = traced { graph.call(name: "Ada") }
+    outer = events.first
+    nodes = events.select { |event| event.type == :node }
+
+    assert_equal([%i[greet start], %i[greet end], %i[rest start], %i[rest end]],
+                 nodes.map { |event| [event.name, event.phase] })
+    assert_equal([outer.id], nodes.map(&:parent_id).uniq)
+    assert_equal([{ name: "Ada" }, { text: "Hi" }, { name: "Ada", text: "Hi" }, {}],
+                 nodes.map { |event| event.input || event.output })
+    assert_equal(3, events.map(&:id).uniq.size)
+  end
+
+  def test_a_graph_as_a_node_is_inside_the_node
+    child = SmartGraph::Graph.new { |g| g.node(:find) { { notes: "x" } } }
+    parent = SmartGraph::Graph.new { |g| g.node :research, child }
+
+    _, events = traced { parent.call }
+    graph, node, inner, leaf = events.select { |event| event.phase == :start }
+
+    assert_equal([%i[graph node graph node], [nil, graph.id, node.id, inner.id]],
+                 [[graph, node, inner, leaf].map(&:type), [graph, node, inner, leaf].map(&:parent_id)])
+    assert_equal(8, events.size)
+  end
+
+  def test_parallel_nodes_are_inside_the_graph_and_what_they_run_is_inside_them
+    threads = Queue.new
+    graph = parallel_graph(threads)
+
+    _, events = traced { graph.call }
+    starts = events.select { |event| event.phase == :start }
+    outer = starts.first
+    left, right = %i[left right].map { |name| starts.find { |event| event.name == name } }
+    inner = starts.select { |event| event.type == :graph && event != outer }
+
+    assert_equal([outer.id, outer.id], [left.parent_id, right.parent_id])
+    assert_equal([left.id, right.id].sort, inner.map(&:parent_id).sort)
+    starts.select { |event| event.name == :find }.each do |leaf|
+      assert_includes(inner.map(&:id), leaf.parent_id)
+    end
+    assert_equal(2, Array.new(threads.size) { threads.pop }.uniq.size)
+  end
+
+  def test_trace_needs_a_hook_that_responds_to_call_and_a_block
+    assert_equal("the hook has to respond to call: nil",
+                 assert_raise(ArgumentError) { SmartGraph.trace(nil) { nil } }.message)
+    assert_equal("trace needs a block", assert_raise(ArgumentError) { SmartGraph.trace(->(_) {}) }.message)
+  end
+
+  def test_there_are_no_events_after_the_block_also_when_it_raised
+    graph = SmartGraph::Graph.new { |g| g.node(:greet) { nil } }
+    events = []
+    hook = events.method(:push)
+
+    SmartGraph.trace(hook) { graph.call }
+    assert_raise(RuntimeError) { SmartGraph.trace(hook) { raise "stop" } }
+    graph.call
+
+    assert_equal(4, events.size)
+  end
+
+  def test_a_trace_inside_another_takes_its_place_until_its_block_is_done
+    graph = SmartGraph::Graph.new { |g| g.node(:greet) { nil } }
+    inner = nil
+
+    _, outer = traced do
+      SmartGraph::Graph.new do |g|
+        g.node(:traced) { (_, inner = traced { graph.call }) && nil }
+        g.node(:after) { nil }
+        g.edge :traced, :after
+      end.call
+    end
+
+    assert_equal([4, nil], [inner.size, inner.first.parent_id])
+    assert_equal(%i[traced traced after after], outer.select { |event| event.type == :node }.map(&:name))
+    assert_equal(6, outer.size)
+  end
+
+  def test_the_models_of_an_agent_are_inside_its_model_node
+    replies = []
+    scripted = model_that_calls("greet")
+    model = ->(**request) { scripted.call(**request).tap { |reply| replies << reply } }
+    agent = SmartGraph.agent(model:, system: "Be brief.", tools: [tool("greet") { "Hello" }])
+
+    _, events = traced { agent.call(messages: question) }
+    first, last = events.select { |event| event.type == :model }
+    node = events.find { |event| event.name == :model }
+
+    assert_equal(["Proc", node.id, { messages: question, tools: first.input[:tools], system: "Be brief." }],
+                 [first.name, first.parent_id, first.input])
+    assert_equal(["greet"], first.input[:tools].map(&:name))
+    assert_equal([:end, first.id, replies.first], [last.phase, last.id, last.output])
+  end
+
+  def test_the_tools_of_an_agent_are_inside_its_tools_node_and_what_they_run_is_inside_them
+    child = SmartGraph::Graph.new { |g| g.node(:find) { nil } }
+    greet = tool("greet") { |name:| child.call && { hello: name } }
+    agent = SmartGraph.agent(model: model_that_calls("greet", name: "Ada"), tools: [greet])
+
+    _, events = traced { agent.call(messages: question) }
+    start, last = events.select { |event| event.type == :tool }
+    node = events.find { |event| event.name == :tools }
+    graph = events.find { |event| event.type == :graph && event.parent_id == start.id }
+
+    assert_equal(["greet", node.id, { name: "Ada" }], [start.name, start.parent_id, start.input])
+    assert_equal([:end, start.id, { hello: "Ada" }], [last.phase, last.id, last.output])
+    assert_not_nil(graph)
+  end
+
+  def test_a_node_that_fails_gives_an_error_as_does_its_graph_and_the_error_is_raised
+    graph = SmartGraph::Graph.new { |g| g.node(:boom) { raise ArgumentError, "bad" } }
+    events = []
+
+    error = assert_raise(SmartGraph::NodeError) { SmartGraph.trace(events.method(:push)) { graph.call } }
+
+    assert_equal([%i[graph start], %i[node start], %i[node error], %i[graph error]],
+                 events.map { |event| [event.type, event.phase] })
+    assert_equal([error, error], events.last(2).map(&:error))
+    assert_equal("bad", error.cause.message)
+    assert_equal([events[1].id, events[0].id], events.last(2).map(&:id))
+  end
+
+  def test_an_error_that_is_not_a_standard_error_gives_an_error_too
+    graph = SmartGraph::Graph.new { |g| g.node(:boom) { raise NotImplementedError, "later" } }
+    events = []
+
+    error = assert_raise(NotImplementedError) { SmartGraph.trace(events.method(:push)) { graph.call } }
+
+    assert_equal([[:node, error], [:graph, error]], events.last(2).map { |event| [event.type, event.error] })
+  end
+
+  def test_a_tool_that_fails_gives_an_error_and_the_agent_goes_on
+    broken = tool("broken") { raise ArgumentError, "bad city" }
+    agent = SmartGraph.agent(model: model_that_calls("broken"), tools: [broken])
+
+    result, events = traced { agent.call(messages: question) }
+    failed = events.select { |event| event.type == :tool }
+
+    assert_equal([%i[start error], "bad city"], [failed.map(&:phase), failed.last.error.message])
+    assert_equal("ArgumentError: bad city", result[:messages][2][:results].first[:content])
+    assert_equal("Hi", result[:answer])
+  end
+
+  def test_an_unknown_tool_gives_no_event
+    agent = SmartGraph.agent(model: model_that_calls("missing"))
+
+    _, events = traced { agent.call(messages: question) }
+
+    assert_empty(events.select { |event| event.type == :tool })
+  end
+
+  def test_a_model_that_returns_no_reply_gives_an_error
+    agent = SmartGraph.agent(model: ->(**) { "Hi" })
+    events = []
+
+    assert_raise(SmartGraph::NodeError) do
+      SmartGraph.trace(events.method(:push)) { agent.call(messages: question) }
+    end
+    failed = events.select { |event| event.type == :model }
+
+    assert_equal([%i[start error], TypeError], [failed.map(&:phase), failed.last.error.class])
+  end
+
+  def test_a_hook_that_raises_is_warned_about_and_the_run_goes_on
+    graph = SmartGraph::Graph.new { |g| g.node(:greet) { { text: "Hi" } } }
+    phases = []
+    hook = lambda do |event|
+      phases << event.phase
+      raise IOError, "closed\nfor good"
+    end
+
+    result = nil
+    warnings = capture_warnings { result = SmartGraph.trace(hook) { graph.call } }
+
+    assert_equal({ text: "Hi" }, result)
+    assert_equal(%i[start start end end], phases)
+    assert_equal("SmartGraph: the trace hook failed: IOError: closed for good\n" * 4, warnings)
+  end
+
+  def test_a_hook_that_raises_does_not_reach_the_model_as_an_error_of_the_tool
+    agent = SmartGraph.agent(model: model_that_calls("greet"), tools: [tool("greet") { "Hello" }])
+    hook = ->(event) { raise IOError, "closed" if event.type == :tool }
+
+    result = nil
+    capture_warnings { result = SmartGraph.trace(hook) { agent.call(messages: question) } }
+
+    assert_equal([{ id: "1", content: "Hello", error: false }], result[:messages][2][:results])
+  end
+
+  def test_an_error_of_the_hook_that_is_not_a_standard_error_passes_through
+    graph = SmartGraph::Graph.new { |g| g.node(:greet) { nil } }
+
+    assert_raise(NotImplementedError) { SmartGraph.trace(->(_) { raise NotImplementedError }) { graph.call } }
+  end
+
+  private
+
+  # The value of the block, and the events of what ran in it. Parallel nodes call the hook from their threads.
+  def traced(&)
+    queue = Queue.new
+    value = SmartGraph.trace(queue.method(:push), &)
+    [value, Array.new(queue.size) { queue.pop }]
+  end
+
+  def capture_warnings
+    stderr = $stderr
+    $stderr = StringIO.new
+    yield
+    $stderr.string
+  ensure
+    $stderr = stderr
+  end
+
+  # A model that asks once for the tool, then answers.
+  def model_that_calls(name, **input)
+    lambda do |messages:, **|
+      calls = messages.last[:role] == "tool" ? [] : [SmartGraph::ToolCall.new(id: "1", name:, input:)]
+      SmartGraph::Reply.new(message: { role: "assistant", content: "Hi" }, text: "Hi", tool_calls: calls)
+    end
+  end
+
+  def tool(name, &) = SmartGraph::Tool.new(name, description: name, parameters: {}, &)
+
+  def question = [{ role: "user", content: "Go" }]
+
+  # Two nodes of one step, which each call a graph, and only go on once both are running.
+  def parallel_graph(threads)
+    child = SmartGraph::Graph.new { |g| g.node(:find) { nil } }
+    ready = Queue.new
+    search = lambda do |_state|
+      threads << Thread.current
+      ready << true
+      limit = Time.now + 5
+      Thread.pass until ready.size == 2 || Time.now > limit
+      raise "the nodes do not run in parallel" if ready.size < 2
+
+      child.call
+      nil
+    end
+    SmartGraph::Graph.new do |g|
+      g.node(:plan) { nil }
+      g.node :left, search
+      g.node :right, search
+      g.edge :plan, :left, :right
+    end
+  end
+end

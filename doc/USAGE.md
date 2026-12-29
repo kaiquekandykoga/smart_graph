@@ -8,6 +8,7 @@ error, see the [reference](REFERENCE.md).
 - [Running nodes in parallel](#running-nodes-in-parallel)
 - [Graphs inside graphs](#graphs-inside-graphs)
 - [Following a run](#following-a-run)
+- [Tracing](#tracing)
 - [Handling errors](#handling-errors)
 - [Agents](#agents)
 - [Choosing a model](#choosing-a-model)
@@ -142,6 +143,42 @@ end
 # 2: web, docs
 # 3: write
 ```
+
+## Tracing
+
+To see more than the steps, as how long each node takes, or what is sent to the model, run the graph inside
+`SmartGraph.trace`. The hook, any object with a `call` method, gets an event when a graph, a node, a model or a tool
+starts, and another when it ends or fails:
+
+```ruby
+class Timer
+  def initialize = @starts = {}
+
+  def call(event)
+    return @starts[event.id] = event.time if event.phase == :start
+
+    seconds = event.time - @starts.delete(event.id)
+    puts "#{event.type} #{event.name}: #{event.phase} after #{seconds.round(3)}s"
+  end
+end
+
+SmartGraph.trace(Timer.new) { research_graph.call(topic: "Ruby") }
+# node plan: end after 0.0s
+# node web: end after 0.0s
+# node docs: end after 0.0s
+# node write: end after 0.0s
+# graph SmartGraph::Graph: end after 0.001s
+```
+
+It reaches everything that runs inside the block, such as inner graphs and agents. `event.parent_id` is the `id` of what
+the event happened in, which is what tools such as Langfuse and OpenTelemetry need to build a tree.
+
+- Parallel nodes call the hook from their own threads, so it has to be safe to use from several.
+- The run waits for the hook, so do slow work, such as sending events over the network, in the background.
+- An error in the hook does not stop the run, it is only printed as a warning.
+- Events have the whole state and conversation. Remove what is private before sending them elsewhere.
+
+The reference has [all that an event tells](REFERENCE.md#smartgraphevent).
 
 ## Handling errors
 

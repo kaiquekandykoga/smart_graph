@@ -41,11 +41,13 @@ module SmartGraph
   end
   private_class_method :check
 
-  def self.ask(model, **)
-    reply = model.call(**)
-    return reply if reply.is_a?(Reply)
+  def self.ask(model, **request)
+    Tracer.span(:model, model.class.to_s, request) do
+      reply = model.call(**request)
+      next reply if reply.is_a?(Reply)
 
-    raise TypeError, "the model has to return a SmartGraph::Reply, not a #{reply.class}"
+      raise TypeError, "the model has to return a SmartGraph::Reply, not a #{reply.class}"
+    end
   end
   private_class_method :ask
 
@@ -53,7 +55,7 @@ module SmartGraph
     tool = tools.find { |candidate| candidate.name == call.name }
     return { id: call.id, content: "Unknown tool: #{call.name}", error: true } unless tool
 
-    value = tool.call(call.input)
+    value = Tracer.span(:tool, tool.name, call.input) { tool.call(call.input) }
     { id: call.id, content: value.is_a?(String) ? value : JSON.generate(value), error: false }
   rescue StandardError => e
     { id: call.id, content: "#{e.class}: #{e.message}", error: true }

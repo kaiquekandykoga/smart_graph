@@ -3,6 +3,8 @@
 require_relative "smart_graph/models/anthropic"
 require_relative "smart_graph/models/openai"
 require_relative "smart_graph/errors"
+require_relative "smart_graph/event"
+require_relative "smart_graph/trace"
 require_relative "smart_graph/graph"
 require_relative "smart_graph/step"
 require_relative "smart_graph/tool"
