@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run of the previous one. On master every commit keeps its own run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Ruby ${{ matrix.ruby }}
@@ -17,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: ["3.4", "4.1"]
+        ruby: ["3.4", "4.0", "4.1"]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,6 +32,42 @@ jobs:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
       - run: bundle exec rake test
+
+  # The Ruby that the system packages, not the one of setup-ruby, which supports neither of these two.
+  opensuse:
+    name: openSUSE Tumbleweed
+    runs-on: ubuntu-latest
+    container: opensuse/tumbleweed
+    timeout-minutes: 10
+    steps:
+      - name: Install Ruby
+        run: zypper --non-interactive install --no-recommends ruby ruby-devel gcc make tar gzip
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ruby -v
+      - run: bundle install --jobs 4
+      - run: bundle exec rake test
+
+  # GitHub has no FreeBSD runner, so it runs in a virtual machine.
+  freebsd:
+    name: FreeBSD 15.2
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45 # v1.6.2
+        with:
+          release: "15.2"
+          copyback: false
+          prepare: pkg install -y ruby rubygem-bundler
+          run: |
+            set -e
+            ruby -v
+            bundle install --jobs 4
+            bundle exec rake test
 
   lint:
     runs-on: ubuntu-latest

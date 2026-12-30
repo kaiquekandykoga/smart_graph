@@ -27,6 +27,8 @@ jobs:
       unpublished_gem: ${{ steps.version.outputs.unpublished_gem }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - id: version
         name: Find a version without a release or a gem
         run: |
