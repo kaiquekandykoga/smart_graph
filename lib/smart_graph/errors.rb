@@ -38,8 +38,16 @@ module SmartGraph
     # @return [Symbol] why the model stopped
     attr_reader :reason
 
-    def initialize(reason)
+    # @return [Usage, nil] the tokens of the call, which the provider may charge for, nil when not told
+    attr_reader :usage
+
+    # @return [String, nil] the model that answered, nil when not told
+    attr_reader :model
+
+    def initialize(reason, usage: nil, model: nil)
       @reason = reason
+      @usage = usage
+      @model = model
       super("the reply is not complete, the model stopped because of #{reason.inspect}")
     end
   end
@@ -49,8 +57,16 @@ module SmartGraph
     # @return [String] the text of the reply
     attr_reader :text
 
-    def initialize(text, problem)
+    # @return [Usage, nil] the tokens of the call, which the provider may charge for, nil when not told
+    attr_reader :usage
+
+    # @return [String, nil] the model that answered, nil when not told
+    attr_reader :model
+
+    def initialize(text, problem, usage: nil, model: nil)
       @text = text
+      @usage = usage
+      @model = model
       super("the reply #{problem}")
     end
   end

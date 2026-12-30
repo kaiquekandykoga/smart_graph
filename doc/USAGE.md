@@ -172,18 +172,11 @@ To see more than the steps, as how long each node takes, or what is sent to the 
 starts, and another when it ends or fails:
 
 ```ruby
-class Timer
-  def initialize = @starts = {}
-
-  def call(event)
-    return @starts[event.id] = event.time if event.phase == :start
-
-    seconds = event.time - @starts.delete(event.id)
-    puts "#{event.type} #{event.name}: #{event.phase} after #{seconds.round(3)}s"
-  end
+timer = lambda do |event|
+  puts "#{event.type} #{event.name}: #{event.phase} after #{event.duration.round(3)}s" unless event.phase == :start
 end
 
-SmartGraph.trace(Timer.new) { research_graph.call(topic: "Ruby") }
+SmartGraph.trace(timer) { research_graph.call(topic: "Ruby") }
 # node plan: end after 0.0s
 # node web: end after 0.0s
 # node docs: end after 0.0s
@@ -193,7 +186,8 @@ SmartGraph.trace(Timer.new) { research_graph.call(topic: "Ruby") }
 
 It reaches the graphs and agents that run inside the block, however deep, but not a model that your code calls with
 `model.call`. Use [`SmartGraph.ask`](#asking-a-model-once) for that. `event.parent_id` is the `id` of what the event
-happened in, which is what tools such as Langfuse and OpenTelemetry need to build a tree.
+happened in, and `event.trace_id` is the same for all that runs in the block, which is what tools such as Langfuse and
+[OpenTelemetry](#sending-traces-to-opentelemetry) need to build a tree.
 
 Every graph is a `SmartGraph::Graph` in the events, and so is every agent. Give them a name to tell them apart:
 
@@ -267,10 +261,10 @@ class TokenCounter
   end
 
   def call(event)
-    return unless event.type == :model && event.phase == :end
+    return unless event.type == :model && event.phase != :start
 
-    reply = event.output
-    return unless reply.usage
+    reply = event.output || event.error # an error of a reply tells them too
+    return unless reply.respond_to?(:usage) && reply.usage
 
     @mutex.synchronize do
       @totals[[reply.model, :input]] += reply.usage.input_tokens
@@ -284,8 +278,9 @@ SmartGraph.trace(counter) { agent.call(messages: [{ role: "user", content: "How 
 counter.totals # => { ["claude-opus-5-6", :input] => 1240, ["claude-opus-5-6", :output] => 85 }
 ```
 
-`usage` is `nil` when the server does not tell it. A call that fails has no reply, so its tokens are not counted, even
-when the provider charges for them, as for a reply that was cut off.
+`usage` is `nil` when the server does not tell it. Providers also charge for a reply that was cut off or does not match
+the schema, so `IncompleteReplyError` and `InvalidReplyError` have the `usage` and the `model` as well. Other errors, as
+those of the network, do not.
 
 `input_tokens` counts all of the input. The parts of it that were read from a cache and written to one, which have other
 prices, are `cache_read_tokens` and `cache_write_tokens`. Each is `nil` when the server does not tell it:
@@ -295,6 +290,86 @@ usage = reply.usage
 usage # => #<data SmartGraph::Usage input_tokens=1200, output_tokens=80, cache_read_tokens=1000, cache_write_tokens=nil>
 uncached = usage.input_tokens - usage.cache_read_tokens.to_i - usage.cache_write_tokens.to_i # => 200
 ```
+
+### Continuing a trace
+
+Threads that a node starts are traced, but not those that were already running, as in a thread pool, nor a job in
+another process. Give them `SmartGraph.trace_context`, and continue the trace there:
+
+```ruby
+g.node(:index) do |state|
+  context = SmartGraph.trace_context # => { trace_id: "4bf9...", parent_id: "00f0..." }
+  pool.post { SmartGraph.trace(hook, **context) { index_graph.call(state) } }
+  nil
+end
+```
+
+It is `nil` outside a trace. The `trace_id` in it is also handy in your logs, to find the trace of a line. To use an id
+that your app already has, as the one of a request, give it to the trace:
+
+```ruby
+SmartGraph.trace(hook, trace_id: request_id) { graph.call(state) }
+```
+
+### Sending traces to OpenTelemetry
+
+This hook makes a span for everything that runs, for any backend that takes OpenTelemetry. It needs the
+`opentelemetry-sdk` gem, and an exporter such as `opentelemetry-exporter-otlp`:
+
+```ruby
+class OpenTelemetryHook
+  def initialize(tracer = OpenTelemetry.tracer_provider.tracer("smart_graph"))
+    @tracer = tracer
+    @running = {}
+    @mutex = Mutex.new
+  end
+
+  def call(event) = event.phase == :start ? start(event) : finish(event)
+
+  private
+
+  def start(event)
+    # A parallel node runs in a thread of its own, where OpenTelemetry does not know the parent.
+    parent, = @mutex.synchronize { @running[event.parent_id] }
+    current = OpenTelemetry::Context.current
+    current = OpenTelemetry::Trace.context_with_span(parent, parent_context: current) if parent
+    span = @tracer.start_span("#{event.type} #{event.name}", with_parent: current, start_timestamp: event.time)
+    span.set_attribute("gen_ai.request.model", event.input[:model].to_s) if event.type == :model && event.input[:model]
+    # What runs inside, as a request of an instrumented HTTP client, gets this span as its parent.
+    token = OpenTelemetry::Context.attach(OpenTelemetry::Trace.context_with_span(span, parent_context: current))
+    @mutex.synchronize { @running[event.id] = [span, token] }
+  end
+
+  def finish(event)
+    span, token = @mutex.synchronize { @running.delete(event.id) }
+    OpenTelemetry::Context.detach(token)
+    add_usage(span, event.output || event.error) if event.type == :model
+    event.details.each { |key, value| span.set_attribute("smart_graph.#{key}", value.to_s) }
+    if event.error
+      span.record_exception(event.error)
+      span.status = OpenTelemetry::Trace::Status.error(event.error.message)
+    end
+    span.finish(end_timestamp: event.time)
+  end
+
+  def add_usage(span, reply)
+    return unless reply.respond_to?(:usage)
+
+    span.set_attribute("gen_ai.response.model", reply.model) if reply.model
+    return unless reply.usage
+
+    span.set_attribute("gen_ai.usage.input_tokens", reply.usage.input_tokens)
+    span.set_attribute("gen_ai.usage.output_tokens", reply.usage.output_tokens)
+  end
+end
+
+SmartGraph.trace(OpenTelemetryHook.new) { graph.call(state) }
+```
+
+- The spans go inside the current one, as that of a web request, so wrap the work in a middleware or in a job.
+- One hook can serve the whole app. Give the exporter a batch span processor, so that no run waits for the network.
+- The ids of the spans are those of OpenTelemetry, and not `event.id` and `event.trace_id`.
+- The state and the messages are not sent, but the messages of errors and the details of `SmartGraph.annotate` are.
 
 ## Handling errors
 

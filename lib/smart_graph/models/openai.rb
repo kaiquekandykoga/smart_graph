@@ -46,15 +46,20 @@ module SmartGraph
       def reply_of(response)
         choice = response.choices.first
         message = choice.message
-        raise IncompleteReplyError, choice.finish_reason unless COMPLETE.include?(choice.finish_reason)
+        unless COMPLETE.include?(choice.finish_reason)
+          raise IncompleteReplyError.new(choice.finish_reason, **told_by(response))
+        end
         # A refusal comes with the finish reason "stop".
-        raise IncompleteReplyError, :refusal unless message.refusal.to_s.empty?
+        raise IncompleteReplyError.new(:refusal, **told_by(response)) unless message.refusal.to_s.empty?
 
         tool_calls = message.tool_calls.to_a.map { |call| tool_call(call) }
-        # The accessors of the gem raise for a null in a required field, so usage and model are read raw.
+        Reply.new(message: assistant(message), text: message.content.to_s, tool_calls:, **told_by(response))
+      end
+
+      # The accessors of the gem raise for a null in a required field, so usage and model are read raw.
+      def told_by(response)
         raw = response.deep_to_h
-        Reply.new(message: assistant(message), text: message.content.to_s, tool_calls:, usage: usage_of(raw[:usage]),
-                  model: raw[:model]&.to_s)
+        { usage: usage_of(raw[:usage]), model: raw[:model]&.to_s }
       end
 
       def usage_of(usage)

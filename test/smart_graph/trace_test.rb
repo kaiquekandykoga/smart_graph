@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "timeout"
 
 class TraceTest < Test::Unit::TestCase
   def test_the_start_and_the_end_of_a_graph
@@ -589,7 +590,314 @@ class TraceTest < Test::Unit::TestCase
                  events.reject { |event| event.details.empty? }.map { |e| [e.type, e.phase, e.details] })
   end
 
+  def test_the_events_of_one_trace_share_a_trace_id_also_from_parallel_nodes
+    graph = parallel_graph(Queue.new)
+
+    _, events = traced { graph.call }
+    ids = events.map(&:trace_id).uniq
+
+    assert_equal(1, ids.size)
+    assert_match(/\A[0-9a-f]{32}\z/, ids.first)
+  end
+
+  def test_a_trace_inside_another_has_its_own_trace_id
+    inner = nil
+
+    _, outer = traced do
+      SmartGraph.span("outer") { _, inner = traced { SmartGraph.span("inner") { nil } } }
+    end
+
+    assert_not_equal(outer.first.trace_id, inner.first.trace_id)
+  end
+
+  def test_an_event_can_be_built_without_a_trace_id
+    fields = { id: "1", parent_id: nil, type: :span, name: "x", phase: :start, time: Time.now }
+
+    assert_nil(SmartGraph::Event.new(**fields).trace_id)
+    assert_nil(SmartGraph::Event.new("1", nil, :span, "x", :start, Time.now).trace_id)
+  end
+
+  def test_a_trace_can_be_given_the_trace_id_and_the_parent_of_another
+    trace_id = +"abc"
+    parent_id = +"def"
+    events = []
+
+    SmartGraph.trace(events.method(:push), trace_id:, parent_id:) do
+      SmartGraph.span("outer") { SmartGraph.span("inner") { nil } }
+    end
+    outer, inner = events.select { |event| event.phase == :start }
+
+    assert_equal(["abc"], events.map(&:trace_id).uniq)
+    assert_equal(["def", outer.id], [outer.parent_id, inner.parent_id])
+    assert(events.first.trace_id.frozen?)
+    assert_equal([false, false], [trace_id.frozen?, parent_id.frozen?])
+  end
+
+  def test_the_ids_of_a_trace_have_to_be_strings_that_are_not_empty
+    hook = ->(_) {}
+
+    ["", 42, :abc].each do |id|
+      %i[trace_id parent_id].each do |key|
+        error = assert_raise(ArgumentError) { SmartGraph.trace(hook, trace_id: "a", **{ key => id }) { nil } }
+
+        assert_equal("#{key} has to be a String that is not empty, not #{id.inspect}", error.message)
+      end
+    end
+    assert_equal("trace needs a block",
+                 assert_raise(ArgumentError) { SmartGraph.trace(hook, trace_id: 42) }.message)
+  end
+
+  def test_a_parent_needs_a_trace_id
+    error = assert_raise(ArgumentError) { SmartGraph.trace(->(_) {}, parent_id: "def") { nil } }
+
+    assert_equal("parent_id needs a trace_id", error.message)
+  end
+
+  def test_the_trace_context_has_the_trace_id_and_the_id_of_the_innermost_run
+    contexts = {}
+    keep = ->(name) { contexts[name] = SmartGraph.trace_context }
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:check) do
+        keep.call(:node)
+        SmartGraph.span("run_tests") { keep.call(:span) } && nil
+      end
+    end
+
+    assert_nil(SmartGraph.trace_context)
+    _, events = traced do
+      keep.call(:trace)
+      graph.call
+    end
+    node, span = %i[node span].map { |type| events.find { |event| event.type == type } }
+
+    assert_equal({ trace: { trace_id: node.trace_id, parent_id: nil },
+                   node: { trace_id: node.trace_id, parent_id: node.id },
+                   span: { trace_id: node.trace_id, parent_id: span.id } }, contexts)
+    assert(contexts.values.all?(&:frozen?))
+    assert_nil(SmartGraph.trace_context)
+  end
+
+  def test_parallel_nodes_each_have_their_own_trace_context
+    contexts = Queue.new
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:plan) { nil }
+      %i[left right].each do |name|
+        g.node(name) { (contexts << [name, SmartGraph.trace_context]) && nil }
+      end
+      g.edge :plan, :left, :right
+    end
+
+    _, events = traced { graph.call }
+    starts = events.select { |event| event.type == :node && event.phase == :start }.to_h { |e| [e.name, e.id] }
+    seen = Array.new(contexts.size) { contexts.pop }.to_h { |name, context| [name, context[:parent_id]] }
+
+    assert_equal(starts.slice(:left, :right), seen)
+  end
+
+  def test_a_thread_that_was_already_running_continues_the_trace_with_the_context
+    jobs = Queue.new
+    done = Queue.new
+    hook_events = Queue.new
+    hook = hook_events.method(:push)
+    worker = Thread.new do
+      while (context = jobs.pop)
+        SmartGraph.trace(hook, **context) { SmartGraph.span("job") { nil } }
+        done << true
+      end
+    end
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:enqueue) do
+        jobs << SmartGraph.trace_context
+        raise "the worker did not finish" unless done.pop(timeout: 5)
+
+        nil
+      end
+    end
+
+    SmartGraph.trace(hook) { graph.call }
+    events = Array.new(hook_events.size) { hook_events.pop }
+    node = events.find { |event| event.type == :node }
+    job = events.select { |event| event.type == :span }
+
+    assert_equal([[node.trace_id, node.id]] * 2, job.map { |event| [event.trace_id, event.parent_id] })
+  ensure
+    jobs.close
+    worker&.join(5)
+  end
+
+  def test_an_end_and_an_error_have_the_duration_in_seconds_and_a_start_has_none
+    events = []
+    before = monotonic
+
+    SmartGraph.trace(events.method(:push)) do
+      SmartGraph.span("fine") { nil }
+      assert_raise(IOError) { SmartGraph.span("broken") { raise IOError } }
+    end
+    total = monotonic - before
+    starts, closes = events.partition { |event| event.phase == :start }
+
+    assert_equal([nil, nil], starts.map(&:duration))
+    assert_equal(%i[end error], closes.map(&:phase))
+    closes.each do |event|
+      assert_kind_of(Float, event.duration)
+      assert(event.duration.between?(0, total))
+    end
+  end
+
+  def test_the_duration_does_not_count_the_time_of_the_hook
+    events = []
+    hook = lambda do |event|
+      sleep(0.2) if event.phase == :start
+      events << event
+    end
+
+    SmartGraph.trace(hook) { SmartGraph.span("quick") { nil } }
+
+    assert(events.last.duration < 0.1, events.last.duration.to_s)
+  end
+
+  def test_the_duration_comes_from_the_monotonic_clock
+    wall = Time.now
+    Time.singleton_class.alias_method(:real_now, :now)
+    silence_warnings { Time.define_singleton_method(:now) { wall -= 3600 } }
+
+    _, events = traced { SmartGraph.span("quick") { nil } }
+
+    assert(events.last.duration >= 0)
+  ensure
+    silence_warnings { Time.singleton_class.alias_method(:now, :real_now) }
+    Time.singleton_class.remove_method(:real_now)
+  end
+
+  def test_a_span_left_with_return_gives_an_end_without_output
+    value = nil
+
+    _, events = traced { value = return_from_a_span }
+
+    assert_equal(:left, value)
+    assert_equal([[:start, nil], [:end, nil]], events.map { |event| [event.phase, event.output] })
+    assert_kind_of(Float, events.last.duration)
+    assert_equal({ level: "WARNING" }, events.last.details)
+  end
+
+  def test_a_throw_and_a_break_give_an_end_and_go_on_as_they_are
+    graph = SmartGraph::Graph.new { |g| g.node(:greet) { nil } }
+    thrown = broken = nil
+
+    _, events = traced do
+      thrown = catch(:done) { SmartGraph.span("search") { throw :done, :found } }
+      broken = graph.call { |step| break step.number }
+    end
+
+    assert_equal([:found, 1], [thrown, broken])
+    assert_equal([%i[span start], %i[span end], %i[graph start], %i[node start], %i[node end], %i[graph end]],
+                 events.map { |event| [event.type, event.phase] })
+    assert_nil(events.last.output)
+  end
+
+  def test_the_nodes_of_an_interrupted_parallel_step_give_an_end
+    ready = Queue.new
+    events = Queue.new
+    graph = blocked_graph(ready)
+    caller_thread = Thread.new do
+      Thread.current.report_on_exception = false
+      SmartGraph.trace(events.method(:push)) { graph.call }
+    end
+
+    2.times { assert(ready.pop(timeout: 5), "the nodes do not run in parallel") }
+    caller_thread.raise(Timeout::Error)
+    assert_raise(Timeout::Error) { caller_thread.join(5) }
+    seen = events_until(events) { |all| all.size == 8 }
+    nodes = seen.select { |event| event.type == :node && event.phase == :end && event.name != :plan }
+
+    assert_equal([%i[left right], [nil, nil]], [nodes.map(&:name).sort, nodes.map(&:output)])
+    assert_equal([Timeout::Error], seen.select { |event| event.phase == :error }.map { |event| event.error.class })
+  end
+
+  def test_a_hook_that_raises_from_an_end_does_not_get_a_second_one
+    phases = []
+    hook = lambda do |event|
+      phases << event.phase
+      raise NotImplementedError, event.phase.to_s unless event.phase == :start
+    end
+
+    assert_raise(NotImplementedError) { SmartGraph.trace(hook) { SmartGraph.span("fine") { nil } } }
+    assert_raise(NotImplementedError) { SmartGraph.trace(hook) { SmartGraph.span("broken") { raise IOError } } }
+    catch(:done) do
+      assert_raise(NotImplementedError) { SmartGraph.trace(hook) { SmartGraph.span("left") { throw :done } } }
+    end
+
+    assert_equal(%i[start end start error start end], phases)
+  end
+
+  def test_a_hook_that_raises_from_a_start_gets_an_error_for_it_and_the_block_does_not_run
+    events = []
+    ran = false
+    hook = lambda do |event|
+      events << event
+      raise NotImplementedError, "no" if event.phase == :start
+    end
+
+    error = assert_raise(NotImplementedError) { SmartGraph.trace(hook) { SmartGraph.span("x") { ran = true } } }
+
+    assert_false(ran)
+    assert_equal([%i[start error], error], [events.map(&:phase), events.last.error])
+  end
+
+  def test_the_error_event_of_a_model_has_the_usage_of_a_reply_that_does_not_match
+    usage = SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4)
+    reply = SmartGraph::Reply.new(message: { role: "assistant", content: "Sure!" }, text: "Sure!", usage:)
+    events = []
+
+    assert_raise(SmartGraph::InvalidReplyError) do
+      SmartGraph.trace(events.method(:push)) do
+        SmartGraph.ask(model: ->(**) { reply }, messages: question, schema: { type: "object" })
+      end
+    end
+
+    assert_equal([:model, :error, usage], [events.last.type, events.last.phase, events.last.error.usage])
+  end
+
   private
+
+  # Two nodes of one step, which each tell that they run and then wait for what never comes.
+  def blocked_graph(ready)
+    SmartGraph::Graph.new do |g|
+      g.node(:plan) { nil }
+      %i[left right].each { |name| g.node(name) { (ready << true) && Queue.new.pop(timeout: 30) } }
+      g.edge :plan, :left, :right
+    end
+  end
+
+  # The events of the queue, once the block is true of them.
+  def events_until(queue)
+    all = []
+    until yield(all)
+      event = queue.pop(timeout: 5)
+      raise "only got #{all.map { |e| [e.type, e.name, e.phase] }}" unless event
+
+      all << event
+    end
+    all
+  end
+
+  def return_from_a_span
+    SmartGraph.span("search") do
+      SmartGraph.annotate(level: "WARNING")
+      return :left
+    end
+    :not_left
+  end
+
+  def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+  def silence_warnings
+    verbose = $VERBOSE
+    $VERBOSE = nil
+    yield
+  ensure
+    $VERBOSE = verbose
+  end
 
   # The value of the block, and the events of what ran in it. Parallel nodes call the hook from their threads.
   def traced(&)

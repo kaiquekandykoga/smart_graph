@@ -33,16 +33,18 @@ module SmartGraph
       @schema = compile(JSON.parse(JSON.generate(hash), symbolize_names: true))
     end
 
+    # @param usage [Usage, nil] of the reply that had the text, for the error
+    # @param model [String, nil] of the reply, for the error
     # @return [Object] the parsed value of the text, with Symbol keys
     # @raise [InvalidReplyError]
-    def parse(text)
+    def parse(text, usage: nil, model: nil)
       value = JSON.parse(text, symbolize_names: true)
       problem = problem(@schema, value, "$")
-      raise InvalidReplyError.new(text, "does not match the schema: #{problem}") if problem
+      raise InvalidReplyError.new(text, "does not match the schema: #{problem}", usage:, model:) if problem
 
       value
     rescue JSON::ParserError => e
-      raise InvalidReplyError.new(text, "is not JSON: #{e.message}")
+      raise InvalidReplyError.new(text, "is not JSON: #{e.message}", usage:, model:)
     end
 
     # The reply with the parsed value of its text as data. A reply that asks for tools is not the final one, so it
@@ -51,7 +53,8 @@ module SmartGraph
     # @return [Reply]
     # @raise [InvalidReplyError]
     def check(reply)
-      reply.with(data: reply.tool_calls.empty? ? parse(reply.text) : nil)
+      data = parse(reply.text, usage: reply.usage, model: reply.model) if reply.tool_calls.empty?
+      reply.with(data:)
     end
 
     private
