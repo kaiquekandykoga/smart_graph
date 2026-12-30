@@ -5,17 +5,34 @@ require "securerandom"
 module SmartGraph
   # Sends +hook.call(event)+ for the start, and the end or error, of every graph and node that runs inside the block,
   # of every model call of an agent or of SmartGraph.ask, of every tool that an agent runs, and of every block of
-  # SmartGraph.span. A trace inside another takes its place until its block is done. A StandardError of the hook is
-  # printed with +warn+, and the run goes on.
+  # SmartGraph.span. Every start is followed by one end or error, also when the block is left with return, break or
+  # throw, or the thread is killed, which give an end without output. The ends of nodes that are killed can come after
+  # the error of their graph. A trace inside another takes its place until its block is done. A StandardError of the
+  # hook is printed with +warn+, and the run goes on.
   #
   # @param hook [#call] takes an Event, from several threads when nodes run in parallel
+  # @param trace_id [String, nil] the trace_id of the events, 32 random hex digits when not given
+  # @param parent_id [String, nil] the parent_id of the outermost events, to continue a trace
   # @return [Object] the value of the block
-  # @raise [ArgumentError] when the hook does not respond to +call+, or there is no block
-  def self.trace(hook, &)
+  # @raise [ArgumentError] when the hook does not respond to +call+, there is no block, an id is not a String that is
+  #   not empty, or there is a parent_id without a trace_id
+  def self.trace(hook, trace_id: nil, parent_id: nil, &)
     raise ArgumentError, "the hook has to respond to call: #{hook.inspect}" unless hook.respond_to?(:call)
     raise ArgumentError, "trace needs a block" unless block_given?
 
-    Tracer.within([hook, nil], &)
+    Tracer.check_ids(trace_id:, parent_id:)
+    raise ArgumentError, "parent_id needs a trace_id" if parent_id && !trace_id
+
+    Tracer.within([hook, -(trace_id || SecureRandom.hex(16)), parent_id && -parent_id], &)
+  end
+
+  # Where the trace is, to continue it with +SmartGraph.trace(hook, **SmartGraph.trace_context)+ in a thread that was
+  # already running, or in a job.
+  #
+  # @return [Hash{Symbol => String, nil}, nil] the +trace_id:+, and as +parent_id:+ the id of the innermost graph, node,
+  #   model, tool or span that is running, nil directly inside the trace. Frozen. nil outside a trace
+  def self.trace_context
+    Tracer.context
   end
 
   # Runs the block with a span around it in the trace, for work that is no graph, node, model or tool. It sends the
@@ -48,7 +65,8 @@ module SmartGraph
 
   # @api private
   module Tracer
-    # The fiber storage key of the hook, and of the id and the Details of what is running, which new threads inherit.
+    # The fiber storage key of the hook, the trace id, and the id and the Details of what is running, which new threads
+    # inherit.
     KEY = :smart_graph_trace
 
     # What one run was annotated with. Its threads can add at once.
@@ -69,30 +87,62 @@ module SmartGraph
 
     def self.active? = !Fiber[KEY].nil?
 
+    def self.context
+      _, trace_id, parent_id = Fiber[KEY]
+      { trace_id:, parent_id: }.freeze if trace_id
+    end
+
+    def self.check_ids(**ids)
+      ids.compact.each do |key, id|
+        next if id.is_a?(String) && !id.empty?
+
+        raise ArgumentError, "#{key} has to be a String that is not empty, not #{id.inspect}"
+      end
+    end
+
     def self.annotate(details)
-      _, _, collected = Fiber[KEY]
+      _, _, _, collected = Fiber[KEY]
       collected&.add(details)
       nil
     end
 
     # Runs the block, with the events of one graph, node, model, tool or span around it.
     def self.span(type, name, input, &)
-      hook, parent_id = Fiber[KEY]
+      hook, trace_id, parent_id = Fiber[KEY]
       return yield unless hook
 
-      event = { id: SecureRandom.hex(8), parent_id:, type:, name: }
-      emit(hook, event, :start, input:)
+      event = { id: SecureRandom.hex(8), parent_id:, type:, name:, trace_id: }
+      record(hook, event, input) { |details| within([hook, trace_id, event[:id], details], &) }
+    end
+
+    # Sends the start of the event, runs the block, and sends one end or error, however the block is left.
+    def self.record(hook, event, input)
       details = Details.new
+      started = clock
+      closed = false
+      close = lambda do |phase, **fields|
+        # Set first, so that a hook that raises from this event does not get a second one.
+        closed = true
+        emit(hook, event, phase, duration: clock - started, details: details.to_h, **fields)
+      end
       begin
-        output = within([hook, event[:id], details], &)
-      rescue Exception => e # rubocop:disable Lint/RescueException
-        emit(hook, event, :error, error: e, details: details.to_h)
-        raise
-      else
-        emit(hook, event, :end, output:, details: details.to_h)
+        emit(hook, event, :start, input:)
+        started = clock
+        output = yield details
+        close.call(:end, output:)
         output
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        close.call(:error, error: e) unless closed
+        raise
+      ensure
+        # Only open here after a return, break or throw, or when the thread is killed.
+        close.call(:end, output: nil) unless closed
       end
     end
+    private_class_method :record
+
+    def self.clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    private_class_method :clock
 
     def self.within(value)
       previous = Fiber[KEY]

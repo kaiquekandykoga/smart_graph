@@ -8,6 +8,7 @@ see [usage](USAGE.md).
 - [How a graph runs](#how-a-graph-runs)
 - [SmartGraph::Step](#smartgraphstep)
 - [SmartGraph.trace](#smartgraphtrace)
+- [SmartGraph.trace_context](#smartgraphtrace_context)
 - [SmartGraph.span](#smartgraphspan)
 - [SmartGraph.annotate](#smartgraphannotate)
 - [SmartGraph::Event](#smartgraphevent)
@@ -132,7 +133,7 @@ What the block of `graph.call` gets after every step.
 
 ## SmartGraph.trace
 
-### `SmartGraph.trace(hook) { ... }`
+### `SmartGraph.trace(hook, trace_id: nil, parent_id: nil) { ... }`
 
 Runs the block, and returns its value. Each graph, node, model, tool and [`SmartGraph.span`](#smartgraphspan) that runs
 inside it gives the hook an [`Event`](#smartgraphevent) when it starts, and another when it ends or fails.
@@ -140,13 +141,16 @@ inside it gives the hook an [`Event`](#smartgraphevent) when it starts, and anot
 | Argument | Type | Description |
 | --- | --- | --- |
 | `hook` | `#call` | Gets each event, before the run goes on. |
+| `trace_id:` | `String`, `nil` | The `trace_id` of the events. Without one, a new one of 32 hexadecimal digits is made. |
+| `parent_id:` | `String`, `nil` | The `parent_id` of the outermost events, to continue a trace. It needs a `trace_id`. |
 | block | required | What to trace. |
 
-Raises `ArgumentError` when the hook does not respond to `call`, or without a block.
+Raises `ArgumentError` when the hook does not respond to `call`, an id is not a string or is empty, there is a
+`parent_id` and no `trace_id`, or without a block.
 
 **Reach.** The hook and the current parent are kept in fiber storage, which new threads and fibers inherit. Work that a
-node gives to a thread that was already running, as in a thread pool, is not traced. Other threads of the app are not
-affected.
+node gives to a thread that was already running, as in a thread pool, is not traced, unless it
+[continues the trace](#smartgraphtrace_context). Other threads of the app are not affected.
 
 **Models and tools.** A model is reported when an agent or [`SmartGraph.ask`](#smartgraphask) calls it, and a tool when
 an agent does. Those that your own code calls directly, as with `model.call`, give no event. Neither does a tool that
@@ -157,8 +161,18 @@ the model asked for and does not exist.
 **Errors of the hook.** A `StandardError` that the hook raises is printed with `warn`, and the run goes on as if it had
 not happened. The next events are still sent. Other errors, such as `Interrupt`, pass through.
 
-**Traces inside traces.** The inner hook replaces the outer one until its block is done, and its first events have no
-parent.
+**Traces inside traces.** The inner hook replaces the outer one until its block is done. It is a trace of its own, with
+another `trace_id`, and its first events have no parent, unless it is given the ids.
+
+## SmartGraph.trace_context
+
+### `SmartGraph.trace_context`
+
+Returns a frozen hash with the `trace_id` of the current trace, and as `parent_id` the `id` of the innermost graph,
+node, model, tool or span that is running, or `nil` directly inside `SmartGraph.trace`. Outside a trace it returns `nil`.
+
+Give it to [`SmartGraph.trace`](#smartgraphtrace) to continue the trace elsewhere, as in a thread pool or a job:
+`SmartGraph.trace(hook, **context) { ... }`. A context that is `nil` starts a new trace.
 
 ## SmartGraph.span
 
@@ -220,6 +234,8 @@ What the hook of [`SmartGraph.trace`](#smartgraphtrace) gets.
 | `output` | | Only in `:end`. |
 | `error` | `Exception` | Only in `:error`. |
 | `details` | `Hash` | What [`SmartGraph.annotate`](#smartgraphannotate) added, frozen. `{}` when there is nothing, and always in `:start`. |
+| `trace_id` | `String` | The same in all events of one [`SmartGraph.trace`](#smartgraphtrace). 32 hexadecimal digits, unless one was given. |
+| `duration` | `Float` | How many seconds it ran, from a clock that never goes back. `nil` in `:start`. |
 
 The input and the output depend on the type. They are the objects of the run and not copies, so do not change them.
 
@@ -235,8 +251,9 @@ The input and the output depend on the type. They are the objects of the run and
 - The error of a node is a [`NodeError`](#nodeerror), with the original as its `cause`. An error of a router comes after
   its node ended, so only the graph has it.
 - An agent goes on after an error of a tool, so only the tool has it.
-- Nothing is sent for the end of what is killed, as parallel nodes are when the calling thread is interrupted, or left
-  with `throw`, or with `break` or `return` in the block of `graph.call`.
+- Every `:start` gets one `:end` or `:error`. What is left with `throw`, `break` or `return`, or is killed, as parallel
+  nodes are when the calling thread is interrupted, gets an `:end` with `nil` as the output. That of a killed node can
+  come after the events of its graph, or after the trace is done.
 
 ## SmartGraph.agent
 
@@ -562,11 +579,16 @@ Errors that are not a `StandardError`, such as `Interrupt`, are not wrapped.
 ### `IncompleteReplyError`
 
 - `reason`: why the model stopped, as a symbol, such as `:refusal`, `:max_tokens` in Claude, or `:length` in OpenAI.
+- `usage`: the [`Usage`](#models) of the call, or `nil` when it is not known.
+- `model`: the name of the model that answered, or `nil` when it is not known.
+
+Your own model raises it with `IncompleteReplyError.new(reason, usage:, model:)`, where both are optional.
 
 ### `InvalidReplyError`
 
 - `text`: the text of the reply.
 - `cause`: the `JSON::ParserError`, when the text is not JSON.
+- `usage` and `model`: those of the reply, as in [`IncompleteReplyError`](#incompletereplyerror).
 
 The message tells where the first problem is, such as
 `the reply does not match the schema: $.items[0].name has to be a string`.

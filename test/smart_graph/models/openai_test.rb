@@ -340,4 +340,23 @@ class OpenAITest < Test::Unit::TestCase
 
     assert_equal([{ name: "Ana" }] * 2, data)
   end
+
+  def test_the_error_of_a_reply_that_is_not_complete_tells_its_usage_and_model
+    usage = { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 }
+    stub_openai([assistant("I ca"), "length", { usage: }], [assistant(nil, refusal: "No."), "stop", { usage: }],
+                [assistant("I ca"), "length", { model: :absent }])
+
+    errors = Array.new(3) { assert_raise(SmartGraph::IncompleteReplyError) { openai.call(messages: hello) } }
+
+    told = [SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4), "gpt-test"]
+    assert_equal([told, told, [nil, nil]], errors.map { |error| [error.usage, error.model] })
+  end
+
+  def test_the_error_of_a_reply_that_does_not_match_tells_its_usage_and_model
+    stub_openai([assistant("Sure!"), "stop", { usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 } }])
+
+    error = assert_raise(SmartGraph::InvalidReplyError) { openai.call(messages: hello, schema: PERSON) }
+
+    assert_equal([SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4), "gpt-test"], [error.usage, error.model])
+  end
 end

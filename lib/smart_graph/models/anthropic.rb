@@ -40,16 +40,21 @@ module SmartGraph
       private
 
       def reply_of(response)
-        raise IncompleteReplyError, response.stop_reason unless COMPLETE.include?(response.stop_reason)
+        unless COMPLETE.include?(response.stop_reason)
+          raise IncompleteReplyError.new(response.stop_reason, **told_by(response))
+        end
 
         # "parsed" is added by the gem, and the API does not take it back.
         blocks = response.content.map { |block| block.deep_to_h.except(:parsed) }
         text = of_type(blocks, "text").map { |block| block[:text] }.join
         tool_calls = of_type(blocks, "tool_use").map { |block| ToolCall.new(**block.slice(:id, :name, :input)) }
-        # The accessors of the gem raise for a null in a required field, so usage and model are read raw.
+        Reply.new(message: { role: "assistant", content: blocks }, text:, tool_calls:, **told_by(response))
+      end
+
+      # The accessors of the gem raise for a null in a required field, so usage and model are read raw.
+      def told_by(response)
         raw = response.deep_to_h
-        Reply.new(message: { role: "assistant", content: blocks }, text:, tool_calls:, usage: usage_of(raw[:usage]),
-                  model: raw[:model]&.to_s)
+        { usage: usage_of(raw[:usage]), model: raw[:model]&.to_s }
       end
 
       # The API leaves the cached tokens out of input_tokens.

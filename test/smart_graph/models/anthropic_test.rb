@@ -246,4 +246,22 @@ class AnthropicTest < Test::Unit::TestCase
 
     assert_not_requested(:post, URL)
   end
+
+  def test_the_error_of_a_reply_that_is_not_complete_tells_its_usage_and_model
+    stub_anthropic([[text("I ca")], "max_tokens"], [[], "refusal", { usage: :absent, model: :absent }])
+
+    errors = Array.new(2) { assert_raise(SmartGraph::IncompleteReplyError) { anthropic.call(messages: hello) } }
+
+    assert_equal([[SmartGraph::Usage.new(input_tokens: 1, output_tokens: 1), "claude-opus-5-6"], [nil, nil]],
+                 errors.map { |error| [error.usage, error.model] })
+  end
+
+  def test_the_error_of_a_reply_that_does_not_match_tells_its_usage_and_model
+    stub_anthropic([[text("Sure!")], "end_turn"])
+
+    error = assert_raise(SmartGraph::InvalidReplyError) { anthropic.call(messages: hello, schema: PERSON) }
+
+    assert_equal([SmartGraph::Usage.new(input_tokens: 1, output_tokens: 1), "claude-opus-5-6"],
+                 [error.usage, error.model])
+  end
 end

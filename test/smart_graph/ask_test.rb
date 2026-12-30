@@ -130,6 +130,26 @@ class AskTest < Test::Unit::TestCase
     assert_equal([[], []], [called, events])
   end
 
+  def test_a_reply_that_does_not_match_tells_its_usage_and_model
+    usage = SmartGraph::Usage.new(input_tokens: 3, output_tokens: 4)
+    replies = [reply('{"city":1}'), reply("Sure!")].map { |made| made.with(usage:, model: "m-1") }
+    model = ->(**) { replies.shift }
+
+    errors = Array.new(2) do
+      assert_raise(SmartGraph::InvalidReplyError) { SmartGraph.ask(model:, messages: question, schema: CITY) }
+    end
+
+    assert_equal([[usage, "m-1"]] * 2, errors.map { |error| [error.usage, error.model] })
+    assert_equal([NilClass, JSON::ParserError], errors.map { |error| error.cause.class })
+  end
+
+  def test_the_errors_of_a_reply_can_be_raised_without_usage_and_model
+    errors = [assert_raise(SmartGraph::IncompleteReplyError) { raise SmartGraph::IncompleteReplyError, :max_tokens },
+              SmartGraph::InvalidReplyError.new("x", "is not JSON")]
+
+    assert_equal([[nil, nil]] * 2, errors.map { |error| [error.usage, error.model] })
+  end
+
   private
 
   def reply(text, *tool_calls)
