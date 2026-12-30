@@ -230,6 +230,21 @@ end
 Each project then has its own events, of the type `:span`, with what the block returned as the output, or its error. A
 graph or a `SmartGraph.ask` that runs in the block has the span as its parent. Outside a trace, only the block runs.
 
+To tell the hook something that does not belong in the state, such as a log or a failure that the node handled, use
+`SmartGraph.annotate`:
+
+```ruby
+g.node(:run_tests) do |state|
+  run = run_tests(state[:directory])
+  SmartGraph.annotate(level: "WARNING", message: "2 tests failed", log: run.log) unless run.passed?
+  { passed: run.passed? }
+end
+```
+
+The event for the end of the node, or for its error, then has them in `event.details`. The keys are your own, and mean
+only what the hook makes of them. In a tool, a model or a span, they go to its event instead. Outside a trace, nothing
+happens.
+
 - Parallel nodes call the hook from their own threads, so it has to be safe to use from several.
 - The run waits for the hook, so do slow work, such as sending events over the network, in the background.
 - An error in the hook does not stop the run, it is only printed as a warning.
