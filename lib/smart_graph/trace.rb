@@ -36,12 +36,44 @@ module SmartGraph
     Tracer.span(:span, -name.to_s, input, &)
   end
 
+  # Adds details to the :end or :error event of the graph, node, model, tool or span that is running, the innermost one.
+  # Calls in the same run are merged, and the last one wins for a key. The gem gives the keys no meaning. Outside a
+  # trace, or when nothing is running in it, it does nothing. It can be called from the threads of what is running.
+  #
+  # @param details [Hash] what to add, as keywords
+  # @return [nil]
+  def self.annotate(**details)
+    Tracer.annotate(details)
+  end
+
   # @api private
   module Tracer
-    # The fiber storage key of the hook and of the id of what is running, which new threads inherit.
+    # The fiber storage key of the hook, and of the id and the Details of what is running, which new threads inherit.
     KEY = :smart_graph_trace
 
+    # What one run was annotated with. Its threads can add at once.
+    class Details
+      def initialize
+        @mutex = Mutex.new
+        @hash = {}.freeze
+      end
+
+      def add(more)
+        @mutex.synchronize { @hash = @hash.merge(more).freeze }
+      end
+
+      def to_h
+        @mutex.synchronize { @hash }
+      end
+    end
+
     def self.active? = !Fiber[KEY].nil?
+
+    def self.annotate(details)
+      _, _, collected = Fiber[KEY]
+      collected&.add(details)
+      nil
+    end
 
     # Runs the block, with the events of one graph, node, model, tool or span around it.
     def self.span(type, name, input, &)
@@ -50,13 +82,14 @@ module SmartGraph
 
       event = { id: SecureRandom.hex(8), parent_id:, type:, name: }
       emit(hook, event, :start, input:)
+      details = Details.new
       begin
-        output = within([hook, event[:id]], &)
+        output = within([hook, event[:id], details], &)
       rescue Exception => e # rubocop:disable Lint/RescueException
-        emit(hook, event, :error, error: e)
+        emit(hook, event, :error, error: e, details: details.to_h)
         raise
       else
-        emit(hook, event, :end, output:)
+        emit(hook, event, :end, output:, details: details.to_h)
         output
       end
     end

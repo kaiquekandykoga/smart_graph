@@ -435,6 +435,160 @@ class TraceTest < Test::Unit::TestCase
                  assert_raise(ArgumentError) { traced { SmartGraph.span("run_tests") } }.message)
   end
 
+  def test_what_a_node_annotates_is_in_the_details_of_its_end_event_only
+    value = :unset
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:check) { (value = SmartGraph.annotate(level: "WARNING")) && nil }
+    end
+
+    result, events = traced { graph.call(name: "Ada") }
+
+    assert_nil(value)
+    assert_equal({ name: "Ada" }, result)
+    assert_equal([[:graph, :start, {}], [:node, :start, {}], [:node, :end, { level: "WARNING" }], [:graph, :end, {}]],
+                 events.map { |event| [event.type, event.phase, event.details] })
+    assert(events.all? { |event| event.details.frozen? })
+  end
+
+  def test_annotations_of_one_run_are_merged_and_the_last_one_wins_for_a_key
+    _, events = traced do
+      SmartGraph.span("check") do
+        SmartGraph.annotate(level: "DEFAULT", log: { lines: 1 })
+        SmartGraph.annotate(level: "WARNING", log: { errors: 2 })
+        SmartGraph.annotate(message: "2 tests failed")
+      end
+    end
+
+    assert_equal({ level: "WARNING", log: { errors: 2 }, message: "2 tests failed" }, events.last.details)
+  end
+
+  def test_what_was_annotated_before_a_raise_is_in_the_error_event
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:boom) do
+        SmartGraph.annotate(level: "ERROR")
+        raise "bad"
+      end
+    end
+    events = []
+
+    assert_raise(SmartGraph::NodeError) { SmartGraph.trace(events.method(:push)) { graph.call } }
+
+    assert_equal([[:node, { level: "ERROR" }], [:graph, {}]],
+                 events.last(2).map { |event| [event.type, event.details] })
+    assert(events.all? { |event| event.details.frozen? })
+  end
+
+  def test_annotations_belong_to_the_innermost_of_what_is_running
+    greet = tool("greet") { SmartGraph.annotate(of: "tool") && "Hello" }
+    scripted = model_that_calls("greet")
+    model = lambda do |**request|
+      SmartGraph.annotate(of: "model")
+      scripted.call(**request)
+    end
+    agent = SmartGraph.agent(model:, tools: [greet])
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:check) do
+        SmartGraph.annotate(before: "node")
+        SmartGraph.span("run_tests") { SmartGraph.annotate(of: "span") }
+        SmartGraph.ask(model: ->(**) { SmartGraph.annotate(of: "ask") || scripted.call(messages: [{ role: "tool" }]) },
+                       messages: question)
+        agent.call(messages: question)
+        SmartGraph.annotate(after: "node")
+        nil
+      end
+    end
+
+    _, events = traced { graph.call }
+    annotated = events.reject { |event| event.details.empty? }
+
+    assert_equal([[:span, { of: "span" }], [:model, { of: "ask" }], [:model, { of: "model" }],
+                  [:tool, { of: "tool" }], [:model, { of: "model" }], [:node, { before: "node", after: "node" }]],
+                 annotated.map { |event| [event.type, event.details] })
+  end
+
+  def test_parallel_nodes_each_keep_their_own_annotations
+    ready = Queue.new
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:plan) { nil }
+      %i[left right].each do |name|
+        g.node(name) do
+          SmartGraph.annotate(side: name)
+          ready << true
+          limit = Time.now + 5
+          Thread.pass until ready.size == 2 || Time.now > limit
+          raise "the nodes do not run in parallel" if ready.size < 2
+
+          nil
+        end
+      end
+      g.edge :plan, :left, :right
+    end
+
+    _, events = traced { graph.call }
+    ends = events.select { |event| event.type == :node && event.phase == :end }
+
+    assert_equal({ plan: {}, left: { side: :left }, right: { side: :right } },
+                 ends.to_h { |event| [event.name, event.details] })
+  end
+
+  def test_the_threads_of_a_node_add_to_its_details_and_none_is_lost
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:check) do
+        Array.new(50) { |i| Thread.new { 20.times { |j| SmartGraph.annotate("#{i}-#{j}": i) } } }.each(&:join)
+        nil
+      end
+    end
+
+    _, events = traced { graph.call }
+    node = events.find { |event| event.type == :node && event.phase == :end }
+
+    assert_equal(1000, node.details.size)
+  end
+
+  def test_what_a_thread_adds_after_its_node_ended_changes_no_event
+    release = Queue.new
+    thread = nil
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:check) do
+        SmartGraph.annotate(level: "DEFAULT")
+        thread = Thread.new { release.pop && SmartGraph.annotate(level: "ERROR", late: true) }
+        nil
+      end
+    end
+
+    _, events = traced { graph.call }
+    release << true
+
+    assert_not_nil(thread.join(5))
+    assert_nil(thread.value)
+    assert_equal([{}, {}, { level: "DEFAULT" }, {}], events.map(&:details))
+  end
+
+  def test_outside_a_trace_and_directly_inside_one_annotate_does_nothing
+    assert_nil(SmartGraph.annotate(level: "WARNING"))
+
+    value, events = traced { SmartGraph.annotate(level: "WARNING") }
+
+    assert_nil(value)
+    assert_empty(events)
+  end
+
+  def test_what_a_router_annotates_goes_to_the_event_of_the_graph
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:check) { nil }
+      g.node(:done) { nil }
+      g.edge(:check) do
+        SmartGraph.annotate(route: "done")
+        :done
+      end
+    end
+
+    _, events = traced { graph.call }
+
+    assert_equal([[:graph, :end, { route: "done" }]],
+                 events.reject { |event| event.details.empty? }.map { |e| [e.type, e.phase, e.details] })
+  end
+
   private
 
   # The value of the block, and the events of what ran in it. Parallel nodes call the hook from their threads.

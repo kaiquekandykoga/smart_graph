@@ -9,6 +9,7 @@ see [usage](USAGE.md).
 - [SmartGraph::Step](#smartgraphstep)
 - [SmartGraph.trace](#smartgraphtrace)
 - [SmartGraph.span](#smartgraphspan)
+- [SmartGraph.annotate](#smartgraphannotate)
 - [SmartGraph::Event](#smartgraphevent)
 - [SmartGraph.agent](#smartgraphagent)
 - [SmartGraph.ask](#smartgraphask)
@@ -181,6 +182,28 @@ other.
 
 Raises `ArgumentError` when `name` is neither a string nor a symbol, or without a block, also outside a trace.
 
+## SmartGraph.annotate
+
+### `SmartGraph.annotate(**details)`
+
+Adds details to the [`Event`](#smartgraphevent) that the hook of [`SmartGraph.trace`](#smartgraphtrace) gets when what is
+running ends or fails. Returns `nil`.
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `**details` | any | What to add. The gem gives the keys no meaning, that is up to the hook. |
+
+**Several calls.** They are merged, and the last one wins when they have the same key.
+
+**Where they go.** Only to the innermost graph, node, model, tool or span that is running. A graph gets nothing from its
+nodes, but a hook can follow `parent_id`. It gets what its routers and merges, and the block of `graph.call`, add, as
+they run in the graph and not in a node.
+
+**Outside a trace.** It does nothing, and neither does it directly inside `SmartGraph.trace`, where nothing is running
+yet.
+
+**Threads.** The threads that a node starts can call it too. What they add after the node ended is ignored.
+
 ## SmartGraph::Event
 
 What the hook of [`SmartGraph.trace`](#smartgraphtrace) gets.
@@ -196,6 +219,7 @@ What the hook of [`SmartGraph.trace`](#smartgraphtrace) gets.
 | `input` | | Only in `:start`. |
 | `output` | | Only in `:end`. |
 | `error` | `Exception` | Only in `:error`. |
+| `details` | `Hash` | What [`SmartGraph.annotate`](#smartgraphannotate) added, frozen. `{}` when there is nothing, and always in `:start`. |
 
 The input and the output depend on the type. They are the objects of the run and not copies, so do not change them.
 
