@@ -348,6 +348,93 @@ class TraceTest < Test::Unit::TestCase
     assert_raise(NotImplementedError) { SmartGraph.trace(->(_) { raise NotImplementedError }) { graph.call } }
   end
 
+  def test_a_span_in_a_node_gives_its_start_and_end_and_returns_the_value_of_the_block
+    value = nil
+    graph = SmartGraph::Graph.new do |g|
+      g.node(:check) { (value = SmartGraph.span("run_tests", { project: "x" }) { "passed" }) && nil }
+    end
+
+    _, events = traced { graph.call }
+    first, last = events.select { |event| event.type == :span }
+    node = events.find { |event| event.type == :node }
+
+    assert_equal("passed", value)
+    assert_equal([:start, "run_tests", node.id, { project: "x" }, nil],
+                 [first.phase, first.name, first.parent_id, first.input, first.output])
+    assert_equal([:end, "run_tests", node.id, first.id, "passed"],
+                 [last.phase, last.name, last.parent_id, last.id, last.output])
+  end
+
+  def test_a_span_has_no_input_unless_given_and_keeps_its_name_as_a_frozen_string
+    name = +"run_tests"
+
+    _, events = traced do
+      SmartGraph.span(name) { nil }
+      SmartGraph.span(:lint) { nil }
+    end
+    name << " changed"
+
+    assert_equal(%w[run_tests run_tests lint lint], events.map(&:name))
+    assert_equal([nil], events.map(&:input).uniq)
+    assert(events.all? { |event| event.name.frozen? })
+    assert_false(name.frozen?)
+  end
+
+  def test_what_runs_in_a_span_is_inside_it_and_what_runs_after_it_is_not
+    graph = SmartGraph::Graph.new { |g| g.node(:greet) { nil } }
+
+    _, events = traced do
+      SmartGraph.span("outer") do
+        SmartGraph.span("first") do
+          graph.call
+          SmartGraph.ask(model: described_model({}), messages: question)
+          SmartGraph.span("inner") { nil }
+        end
+        SmartGraph.span("sibling") { nil }
+      end
+    end
+    starts = events.select { |event| event.phase == :start }
+    outer, first, run, node, model, inner, sibling = starts
+
+    assert_equal(%i[span span graph node model span span], starts.map(&:type))
+    assert_equal([outer.id, first.id, run.id, first.id, first.id, outer.id],
+                 [first, run, node, model, inner, sibling].map(&:parent_id))
+  end
+
+  def test_a_span_that_raises_gives_an_error_and_the_error_is_raised_as_it_is
+    failure = IOError.new("down")
+    events = []
+
+    raised = assert_raise(IOError) do
+      SmartGraph.trace(events.method(:push)) { SmartGraph.span("fetch") { raise failure } }
+    end
+
+    assert_same(failure, raised)
+    assert_equal([%i[span start], %i[span error]], events.map { |event| [event.type, event.phase] })
+    assert_same(failure, events.last.error)
+  end
+
+  def test_without_a_trace_a_span_only_runs_its_block
+    assert_equal("passed", SmartGraph.span("run_tests") { "passed" })
+  end
+
+  def test_a_span_directly_inside_a_trace_has_no_parent
+    _, events = traced { SmartGraph.span("run_tests") { nil } }
+
+    assert_equal([[:start, nil], [:end, nil]], events.map { |event| [event.phase, event.parent_id] })
+  end
+
+  def test_a_span_needs_a_string_or_symbol_name_and_a_block_also_without_a_trace
+    [42, nil].each do |name|
+      error = assert_raise(ArgumentError) { SmartGraph.span(name) { nil } }
+
+      assert_equal("name has to be a String or a Symbol, not #{name.inspect}", error.message)
+    end
+    assert_equal("span needs a block", assert_raise(ArgumentError) { SmartGraph.span("run_tests") }.message)
+    assert_equal("span needs a block",
+                 assert_raise(ArgumentError) { traced { SmartGraph.span("run_tests") } }.message)
+  end
+
   private
 
   # The value of the block, and the events of what ran in it. Parallel nodes call the hook from their threads.

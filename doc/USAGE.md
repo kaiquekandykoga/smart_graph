@@ -215,6 +215,21 @@ SmartGraph.trace(hook) { SmartGraph.ask(model:, messages: [{ role: "user", conte
 
 [Your own model](#your-own-model) can tell them too.
 
+Other work inside a node, such as a command or a request, gives no events. Put `SmartGraph.span` around it, with a name
+and, if it helps, an input:
+
+```ruby
+g.node(:check_all) do |state|
+  results = state[:projects].map do |project|
+    SmartGraph.span("run_tests", { project: }) { run_tests(project) }
+  end
+  { results: }
+end
+```
+
+Each project then has its own events, of the type `:span`, with what the block returned as the output, or its error. A
+graph or a `SmartGraph.ask` that runs in the block has the span as its parent. Outside a trace, only the block runs.
+
 - Parallel nodes call the hook from their own threads, so it has to be safe to use from several.
 - The run waits for the hook, so do slow work, such as sending events over the network, in the background.
 - An error in the hook does not stop the run, it is only printed as a warning.
