@@ -8,6 +8,7 @@ see [usage](USAGE.md).
 - [How a graph runs](#how-a-graph-runs)
 - [SmartGraph::Step](#smartgraphstep)
 - [SmartGraph.trace](#smartgraphtrace)
+- [SmartGraph.span](#smartgraphspan)
 - [SmartGraph::Event](#smartgraphevent)
 - [SmartGraph.agent](#smartgraphagent)
 - [SmartGraph.ask](#smartgraphask)
@@ -132,8 +133,8 @@ What the block of `graph.call` gets after every step.
 
 ### `SmartGraph.trace(hook) { ... }`
 
-Runs the block, and returns its value. Each graph, node, model and tool that runs inside it gives the hook an
-[`Event`](#smartgraphevent) when it starts, and another when it ends or fails.
+Runs the block, and returns its value. Each graph, node, model, tool and [`SmartGraph.span`](#smartgraphspan) that runs
+inside it gives the hook an [`Event`](#smartgraphevent) when it starts, and another when it ends or fails.
 
 | Argument | Type | Description |
 | --- | --- | --- |
@@ -158,16 +159,38 @@ not happened. The next events are still sent. Other errors, such as `Interrupt`,
 **Traces inside traces.** The inner hook replaces the outer one until its block is done, and its first events have no
 parent.
 
+## SmartGraph.span
+
+### `SmartGraph.span(name, input = nil) { ... }`
+
+Runs the block, and returns its value. Inside [`SmartGraph.trace`](#smartgraphtrace), the hook gets an
+[`Event`](#smartgraphevent) of the type `:span` when the block starts, and another when it ends or fails. Outside a trace
+it only runs the block.
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `name` | `String`, `Symbol` | What the events call it, as a string. |
+| `input` | any | The input of the `:start` event. The block does not get it. |
+| block | required | What to run. |
+
+What runs inside the block, such as a graph, [`SmartGraph.ask`](#smartgraphask) or another span, has the span as its
+parent. The parent of the span is what it runs in, or `nil` directly inside `SmartGraph.trace`.
+
+An error of the block is raised as it is. Inside a node it becomes the `cause` of a [`NodeError`](#nodeerror), as any
+other.
+
+Raises `ArgumentError` when `name` is neither a string nor a symbol, or without a block, also outside a trace.
+
 ## SmartGraph::Event
 
 What the hook of [`SmartGraph.trace`](#smartgraphtrace) gets.
 
 | Attribute | Type | Description |
 | --- | --- | --- |
-| `id` | `String` | The same in the events of one run of a graph, node, model or tool. 16 hexadecimal digits, as the id of a span in OpenTelemetry. |
+| `id` | `String` | The same in the events of one run of a graph, node, model, tool or span. 16 hexadecimal digits, as the id of a span in OpenTelemetry. |
 | `parent_id` | `String`, `nil` | The `id` of what it runs in. `nil` for the outermost. |
-| `type` | `Symbol` | `:graph`, `:node`, `:model` or `:tool`. |
-| `name` | `Symbol`, `String` | The name of the node or of the tool. For a graph, the `name:` it was given, as a string, or else the name of its class. For a model, the name of its class. |
+| `type` | `Symbol` | `:graph`, `:node`, `:model`, `:tool` or `:span`. |
+| `name` | `Symbol`, `String` | The name of the node or of the tool. For a graph, the `name:` it was given, as a string, or else the name of its class. For a model, the name of its class. For a span, the name it was given, as a string. |
 | `phase` | `Symbol` | `:start`, `:end` or `:error`. |
 | `time` | `Time` | When it happened. |
 | `input` | | Only in `:start`. |
@@ -182,6 +205,7 @@ The input and the output depend on the type. They are the objects of the run and
 | `:node` | The state. | What it returned, `{}` for `nil`. |
 | `:model` | A hash with `messages`, `tools` and `system`, and `schema` when there is one. Also `model` and `options`, when the model [tells them](#trace_details). | The `Reply`, with its `usage` and `model`. |
 | `:tool` | The arguments from the model. | What the block returned. |
+| `:span` | The input it was given, or `nil`. | What the block returned. |
 
 - A graph that is a node gives events of both types, with the node as the parent of the graph.
 - The error of a node is a [`NodeError`](#nodeerror), with the original as its `cause`. An error of a router comes after
